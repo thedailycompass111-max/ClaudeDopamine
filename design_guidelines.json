@@ -1,0 +1,122 @@
+{
+  "theme_and_archetype": {
+    "name": "Archetype 4: Swiss & High-Contrast (Brutalist Operator Variant)",
+    "mode": "Light (with Dark Mode Deprivation Inversions)",
+    "vibe": "Monastic, Rigid, Intentional Void, Raw Energy"
+  },
+  "core_principles": [
+    "Tension over Comfort: The UI must feel intentionally restrictive and uncomfortable during the deprivation phase, creating a 'dopamine baseline crash'.",
+    "Absolute Clarity: Typography is structural. Content is laid out on visible, hard-edged grids. No soft shadows, no glassmorphism.",
+    "The Payoff: The 'Dopamine Tsunami' must contrast the entire app's rigidity with an explosive, kinetic release of color and scale.",
+    "Operator Console: Timers and inputs should feel like a brutalist mission control terminal—utilitarian and unforgiving."
+  ],
+  "colors": {
+    "background": {
+      "stark_white": "#F7F7F7",
+      "void_black": "#050505",
+      "surface": "#FFFFFF",
+      "surface_dark": "#121212"
+    },
+    "text": {
+      "primary": "#0A0A0A",
+      "secondary": "#6B6B6B",
+      "inverted": "#FFFFFF",
+      "inverted_secondary": "#A3A3A3"
+    },
+    "accents": {
+      "signal_red": "#FF331F",
+      "warning_yellow": "#FFCC00",
+      "tsunami_orange": "#FF6B00"
+    },
+    "borders": {
+      "heavy": "#000000",
+      "subtle": "#E5E5E5",
+      "dark_mode": "#333333"
+    }
+  },
+  "typography": {
+    "fonts": {
+      "headings": "Cabinet Grotesk",
+      "body": "JetBrains Mono",
+      "timers_and_data": "JetBrains Mono",
+      "install_command": "yarn add @fontsource/cabinet-grotesk @fontsource/jetbrains-mono"
+    },
+    "hierarchy": {
+      "h1_hero": "text-6xl md:text-8xl font-black tracking-tighter uppercase leading-none",
+      "h2_section": "text-4xl md:text-5xl font-bold tracking-tight",
+      "h3_card": "text-2xl font-bold uppercase",
+      "body_base": "text-base font-mono leading-relaxed",
+      "timer_massive": "text-[15vw] md:text-9xl font-black font-mono tracking-tighter",
+      "labels": "text-xs font-bold uppercase tracking-[0.2em]"
+    }
+  },
+  "spacing_and_layout": {
+    "grid_system": "Swiss Grid. Visible borders using border-collapse. Container uses border-x border-black.",
+    "borders": "rounded-none everywhere. 2px borders for major containers, 1px for structural divisions.",
+    "padding": "Generous. p-8 to p-12 inside cards. The 'void' screens must have massive empty margins.",
+    "shadows": "No soft shadows. Use hard 4px or 8px solid block shadows (e.g., shadow-[8px_8px_0px_#000]) for CTAs, or no shadow at all."
+  },
+  "motion_and_interactions": {
+    "deprivation_timer": "Zero easing. Hard, instant digit ticks. The screen must feel painfully static.",
+    "priming_breath": "Extremely slow, 4-second inhale (scale up 1.1x, opacity 100%), 6-second exhale (scale 0.9x, opacity 40%).",
+    "unlock_tsunami": "Screen shake (x/y translation loops). The abstract liquid image scales from 0 to 150% in 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275). Background flashes Signal Red.",
+    "celebration_pulse": "Fast heartbeat scale effect on the 'PUMP FIST' prompt text, looping every 1s.",
+    "hover_states": "Invert colors on hover. bg-black text-white."
+  },
+  "screens": {
+    "login_onboarding": {
+      "layout": "Asymmetric split screen. Left side: Massive typography '5-DAY DOPAMINE CHALLENGE'. Right side: Google Login inside a hard-bordered brutalist box.",
+      "visuals": "Timeline of resistance (Days 1-3 marked as 'HELL', 4-5 as 'BASELINE RESET') displayed as a raw data table."
+    },
+    "task_commit": {
+      "layout": "3 large, full-width rows. Drag-and-drop handles on the left. Hard 2px black borders separating them.",
+      "interaction": "When the 'COMMIT & LOCK' CTA is pressed, tasks 2 and 3 aggressively fade to 10% opacity, their text strikes through, and a lock icon slams onto them."
+    },
+    "deprivation_lock_30min": {
+      "theme": "Inverted (Void Black background, White text).",
+      "layout": "Absolute center alignment. Only the timer and a merciless message: 'DO NOTHING. Let the baseline crash.'",
+      "visuals": "Background uses the 'deprivation_texture' image at 10% opacity, blend-mode overlay, to make the void feel gritty and real. Hard lock, no skip button."
+    },
+    "priming_2min": {
+      "theme": "Void Black.",
+      "layout": "Fullscreen image of the 'priming_void' centered. Text is minimal, instructing 'Close eyes. Visualize execution.'",
+      "motion": "Pulsing opacity on the image to guide breathing."
+    },
+    "pomodoro_execution_25min": {
+      "theme": "Stark White.",
+      "layout": "Task 1 dominates the top third. Massive mono timer in the center. 'Physical Break' triggered midway.",
+      "break_state": "Screen flashes Signal Red. Huge text: 'PHYSICAL CELEBRATION. PUMP FIST. SAY YES!' with a 'celebration_pulse' animation."
+    },
+    "unlock_breakthrough": {
+      "interaction": "When Task 1 is marked complete, the 'dopamine_tsunami' image takes over the screen. Task 2 physically breaks its lock and slides into the #1 slot.",
+      "recovery_card": "A raw, high-contrast card slides in: 'ACTIVE RECOVERY: Walk. Breathe. No screens.'"
+    },
+    "dashboard_streak": {
+      "layout": "Bento 'Control Room' grid. Dense, data-heavy. Visible grid borders. Displays the 5-day challenge progress as a brutalist bar chart.",
+      "typography": "High use of monospace for streak numbers and percentages."
+    }
+  },
+  "media_assets": {
+    "dopamine_tsunami": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/d0a8ee61-2143-4eb6-abae-fbeace43a1d5/images/babdb936a8585893bfb96ecc04aba3a460822746b1b2ffa543d16030d95522d4.png",
+      "description": "Explosive abstract red/orange kinetic splash. Use as a full-screen or massive overlay during the Task 1 completion 'Tsunami' moment.",
+      "category": "Unlock Overlay"
+    },
+    "priming_void": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/d0a8ee61-2143-4eb6-abae-fbeace43a1d5/images/709bef28176c74b26cc719c0ee9b8690dbb3ede3b542b2ef4becbcd7d24d679e.png",
+      "description": "Minimalist dark glowing ember. Use centered in the 2-Minute Priming screen, and animate its scale/opacity for breathing.",
+      "category": "Priming Background"
+    },
+    "deprivation_texture": {
+      "url": "https://images.pexels.com/photos/18599094/pexels-photo-18599094.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Grainy black and white abstract texture. Use as a fixed, low-opacity (10-15%) background image during the 30-min Deprivation Lock to make the void feel physical and uncomfortable.",
+      "category": "Deprivation Background"
+    }
+  },
+  "components_and_libraries": {
+    "icons": "Use @phosphor-icons/react for duotone or sharp, industrial icons (e.g., sharp locks, arrows).",
+    "animations": "framer-motion for the breathing, screen shake, and tsunami reveal.",
+    "ui_components": "Use pure HTML/Tailwind for structural grids. Use highly stripped-down Shadcn (no border-radius, pure black/white) for inputs/buttons.",
+    "testing": "All key CTAs (e.g., 'COMMIT & LOCK', Task checkboxes, Login) MUST have role-based data-testid attributes."
+  }
+}
