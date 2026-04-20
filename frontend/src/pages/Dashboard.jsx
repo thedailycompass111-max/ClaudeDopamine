@@ -11,6 +11,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [showQuizNudge, setShowQuizNudge] = useState(false);
 
   const loadAll = async () => {
     const [t, h] = await Promise.all([
@@ -23,7 +24,14 @@ export default function Dashboard() {
 
   useEffect(() => {
     (async () => {
-      try { await loadAll(); } finally { setLoading(false); }
+      try {
+        await loadAll();
+        // Nudge to take the onboarding scan once
+        try {
+          const { data } = await apiClient.get("/quiz/questions");
+          if (!data.already_completed) setShowQuizNudge(true);
+        } catch (e) {}
+      } finally { setLoading(false); }
     })();
   }, []);
 
@@ -89,6 +97,9 @@ export default function Dashboard() {
         </div>
         <div className="flex items-center gap-4">
           <span className="label-tag hidden sm:inline">{user?.email}</span>
+          <Link to="/quiz" data-testid="nav-quiz" className="label-tag hover:text-signal">SCAN</Link>
+          <Link to="/report" data-testid="nav-report" className="label-tag hover:text-signal">REPORT</Link>
+          <Link to="/pricing" data-testid="nav-pricing" className="label-tag hover:text-signal">PRO</Link>
           <Link to="/history" data-testid="nav-history" className="label-tag hover:text-signal">HISTORY</Link>
           <button data-testid="logout-btn" onClick={() => { logout(); navigate("/"); }} className="label-tag hover:text-signal">LOGOUT</button>
         </div>
@@ -201,6 +212,11 @@ export default function Dashboard() {
       <div className="px-6 md:px-12 py-12 max-w-4xl">
         <div className="label-tag mb-4">PRIMARY ACTION</div>
         {primaryCta()}
+        {phase === "COMPLETE" && (
+          <div className="mt-6" data-testid="day-complete-reflection">
+            <ReflectionPrompt context="DAY_COMPLETE" />
+          </div>
+        )}
         {hasCommitted && phase !== "COMPLETE" && (
           <button
             onClick={() => navigate("/diagnostic", { state: { taskText: today?.tasks?.[today?.current_task_index]?.text } })}

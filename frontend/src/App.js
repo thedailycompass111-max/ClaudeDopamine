@@ -10,6 +10,9 @@ import PlanDay from "@/pages/PlanDay";
 import Flow from "@/pages/Flow";
 import History from "@/pages/History";
 import Diagnostic from "@/pages/Diagnostic";
+import Quiz from "@/pages/Quiz";
+import Pricing from "@/pages/Pricing";
+import Report from "@/pages/Report";
 import { Toaster } from "@/components/ui/sonner";
 
 function AppRouter() {
@@ -26,6 +29,9 @@ function AppRouter() {
       <Route path="/flow" element={<ProtectedRoute><Flow /></ProtectedRoute>} />
       <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
       <Route path="/diagnostic" element={<ProtectedRoute><Diagnostic /></ProtectedRoute>} />
+      <Route path="/quiz" element={<ProtectedRoute><Quiz /></ProtectedRoute>} />
+      <Route path="/pricing" element={<ProtectedRoute><Pricing /></ProtectedRoute>} />
+      <Route path="/report" element={<ProtectedRoute><Report /></ProtectedRoute>} />
       <Route path="*" element={<Login />} />
     </Routes>
   );

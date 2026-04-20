@@ -791,6 +791,370 @@ async def export_my_data(user: User = Depends(get_current_user)):
     }
 
 
+# ==================== ONBOARDING QUIZ ====================
+QUIZ_QUESTIONS = [
+    {"id": "q1", "type": "choice3", "text": "How often do you struggle to focus or stay productive?", "options": ["OFTEN", "SOMETIMES", "RARELY"]},
+    {"id": "q2", "type": "likert5", "text": "I know what I need to do but I can't make myself do it"},
+    {"id": "q3", "type": "choice3", "text": "I find my mind wandering from tasks that are uninteresting or difficult", "options": ["OFTEN", "SOMETIMES", "RARELY"]},
+    {"id": "q4", "type": "choice3", "text": "Do you often lose track of time, caught in endless scrolling?", "options": ["OFTEN", "SOMETIMES", "RARELY"]},
+    {"id": "q5", "type": "choice3", "text": "I often feel tired or lack energy, even after rest", "options": ["YES", "HARD TO SAY", "NO"]},
+    {"id": "q6", "type": "likert5", "text": "Sometimes my brain feels like it's running in ten directions at once"},
+    {"id": "q7", "type": "likert5", "text": "I often struggle to finish what I start"},
+    {"id": "q8", "type": "likert5", "text": "I often wait for the perfect moment to start"},
+    {"id": "q9", "type": "likert5", "text": "Saying no is harder for me than it should be"},
+    {"id": "q10", "type": "likert5", "text": "I often feel like I am wasting my potential"},
+    {"id": "q11", "type": "likert5", "text": "I am my own harshest critic when I'm not productive"},
+    {"id": "q12", "type": "likert5", "text": "I often try to look like everything is okay, even when it's not"},
+    {"id": "q13", "type": "multi", "text": "Do you experience any of these? (Pick all that apply)", "options": ["Chronic procrastination", "Inability to follow through", "Lack of motivation", "Feeling overwhelmed", "Fear of failure", "Scattered thinking", "Anxiety"]},
+    {"id": "q14", "type": "multi", "text": "What areas would you like to improve?", "options": ["Relationships", "Self-worth", "Physical health", "Finances", "General wellbeing", "Sleep quality", "Breaking bad habits"]},
+    {"id": "q15", "type": "multi", "text": "What do you want to feel like during your journey?", "options": ["Capable", "Focused", "Calm", "Motivated", "Proud of myself", "In control", "Supported"]},
+]
+
+
+class QuizSubmitRequest(BaseModel):
+    answers: dict  # {q1: "OFTEN", q2: 4, q13: ["Chronic procrastination", ...], ...}
+
+
+@api_router.get("/quiz/questions")
+async def quiz_questions(user: User = Depends(get_current_user)):
+    existing = await db.quiz_results.find_one({"user_id": user.user_id}, {"_id": 0})
+    return {"questions": QUIZ_QUESTIONS, "already_completed": bool(existing), "result": existing}
+
+
+@api_router.post("/quiz/submit")
+async def quiz_submit(req: QuizSubmitRequest, user: User = Depends(get_current_user)):
+    # Basic validation — require at least 10 answered
+    if len([v for v in req.answers.values() if v not in (None, "", [])]) < 10:
+        raise HTTPException(status_code=400, detail="Answer at least 10 questions")
+
+    # Compute a simple "dopamine drift" score (higher = more avoidance patterns)
+    score = 0
+    for q in QUIZ_QUESTIONS:
+        v = req.answers.get(q["id"])
+        if q["type"] == "likert5" and isinstance(v, (int, float)):
+            score += max(0, min(5, int(v)))
+        elif q["type"] == "choice3" and v in ("OFTEN", "YES"):
+            score += 5
+        elif q["type"] == "choice3" and v in ("SOMETIMES", "HARD TO SAY"):
+            score += 2
+        elif q["type"] == "multi" and isinstance(v, list):
+            score += len(v)
+
+    # AI Reset Plan via Claude
+    reset_plan = {
+        "potential_realization": "BLOCKED",
+        "idea_execution": "PARALYZED",
+        "self_esteem": "LOW",
+        "headline": "HIGH CAPABILITY. LOW OUTPUT. LET'S CLOSE THE GAP.",
+        "diagnosis": "Your brain has tagged hard tasks as low-level threats. The protocol teaches it that friction is safe — and ultimately rewarding.",
+        "recommendations": [
+            "Complete your 5-Day Dopamine Challenge without skipping deprivation",
+            "Run the Diagnostic Teardown every time you stall",
+            "Hit 2 Strategic Recovery deposits daily to avoid burnout",
+        ],
+    }
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"quiz-{user.user_id}",
+            system_message=(
+                "You are a no-fluff performance coach. Given a user's onboarding quiz answers, return STRICT JSON with keys: "
+                "potential_realization (one of BLOCKED/PARTIAL/UNLOCKED), "
+                "idea_execution (one of PARALYZED/INCONSISTENT/CONSISTENT), "
+                "self_esteem (one of LOW/MIXED/HIGH), "
+                "headline (max 12 words, uppercase, brutal), "
+                "diagnosis (2 sentences, second person), "
+                "recommendations (list of exactly 3 short imperatives). "
+                "Return ONLY JSON, no markdown, no preamble."
+            ),
+        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        prompt = f"Drift score: {score}/60\nAnswers:\n"
+        for q in QUIZ_QUESTIONS:
+            v = req.answers.get(q["id"])
+            prompt += f"- {q['text']}: {v}\n"
+        msg = UserMessage(text=prompt + "\nReturn the JSON now.")
+        raw = str(await chat.send_message(msg)).strip()
+        # Strip ```json fences if present
+        if raw.startswith("```"):
+            raw = raw.strip("`")
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.strip()
+        import json as _json
+        parsed = _json.loads(raw)
+        for k in ("potential_realization", "idea_execution", "self_esteem", "headline", "diagnosis", "recommendations"):
+            if k in parsed:
+                reset_plan[k] = parsed[k]
+    except Exception:
+        logger.exception("Quiz AI plan failed")
+
+    doc = {
+        "user_id": user.user_id,
+        "answers": req.answers,
+        "drift_score": score,
+        "reset_plan": reset_plan,
+        "created_at": _iso_now(),
+    }
+    await db.quiz_results.replace_one({"user_id": user.user_id}, dict(doc), upsert=True)
+    doc.pop("_id", None)
+    return doc
+
+
+# ==================== DAILY REFLECTION ====================
+class ReflectionRequest(BaseModel):
+    feeling_rating: int  # 1-5
+    text: str
+    day_number: Optional[int] = None
+    context: Optional[str] = None  # e.g., "DAY_COMPLETE", "TASK_1_DONE"
+
+
+@api_router.post("/reflection")
+async def create_reflection(req: ReflectionRequest, user: User = Depends(get_current_user)):
+    if not (1 <= req.feeling_rating <= 5):
+        raise HTTPException(status_code=400, detail="feeling_rating must be 1-5")
+    if not req.text or len(req.text.strip()) < 3:
+        raise HTTPException(status_code=400, detail="text too short")
+    doc = {
+        "reflection_id": f"ref_{uuid.uuid4().hex[:12]}",
+        "user_id": user.user_id,
+        "date": _today_str(),
+        "feeling_rating": req.feeling_rating,
+        "text": req.text.strip(),
+        "day_number": req.day_number or _compute_day_number(user.challenge_start_date),
+        "context": req.context or "DAY_COMPLETE",
+        "created_at": _iso_now(),
+    }
+    await db.reflections.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.get("/reflection/history")
+async def reflection_history(user: User = Depends(get_current_user)):
+    cursor = db.reflections.find({"user_id": user.user_id}, {"_id": 0}).sort("created_at", -1).limit(60)
+    items = await cursor.to_list(60)
+    avg = 0
+    if items:
+        avg = round(sum(i["feeling_rating"] for i in items) / len(items), 2)
+    # 7-day trend
+    week_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    last7 = [i for i in items if i["created_at"] >= week_cutoff]
+    avg7 = round(sum(i["feeling_rating"] for i in last7) / len(last7), 2) if last7 else 0
+    return {"reflections": items, "avg_rating": avg, "avg_rating_7d": avg7, "total": len(items)}
+
+
+# ==================== SUBSCRIPTION + RAZORPAY ====================
+import razorpay as _razorpay  # noqa
+import hmac as _hmac
+import hashlib as _hashlib
+
+RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
+SUBSCRIPTION_PLAN_AMOUNT = 199 * 100  # paise
+SUBSCRIPTION_DURATION_DAYS = 90
+
+_rzp_client = _razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET)) if RAZORPAY_KEY_ID else None
+
+
+async def _get_active_subscription(user_id: str) -> Optional[dict]:
+    sub = await db.subscriptions.find_one({"user_id": user_id, "status": "ACTIVE"}, {"_id": 0})
+    if not sub:
+        return None
+    expires = sub.get("expires_at")
+    if isinstance(expires, str):
+        expires_dt = datetime.fromisoformat(expires)
+        if expires_dt.tzinfo is None:
+            expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+        if expires_dt < datetime.now(timezone.utc):
+            await db.subscriptions.update_one({"user_id": user_id, "status": "ACTIVE"}, {"$set": {"status": "EXPIRED"}})
+            return None
+    return sub
+
+
+@api_router.get("/subscription/me")
+async def my_subscription(user: User = Depends(get_current_user)):
+    sub = await _get_active_subscription(user.user_id)
+    return {
+        "active": bool(sub),
+        "plan": "PRO_QUARTERLY" if sub else None,
+        "expires_at": sub.get("expires_at") if sub else None,
+        "price_inr": 199,
+        "price_per_day_inr": round(199 / 90, 2),
+        "duration_days": SUBSCRIPTION_DURATION_DAYS,
+    }
+
+
+class CreateOrderRequest(BaseModel):
+    amount: Optional[int] = None  # paise; default = plan
+
+
+@api_router.post("/payment/create-order")
+async def create_order(req: CreateOrderRequest, user: User = Depends(get_current_user)):
+    if not _rzp_client:
+        raise HTTPException(status_code=500, detail="Razorpay not configured")
+    amount = req.amount or SUBSCRIPTION_PLAN_AMOUNT
+    if amount < 100:
+        raise HTTPException(status_code=400, detail="Minimum amount is 100 paise")
+    try:
+        receipt = f"dpn_{user.user_id[:16]}_{int(datetime.now(timezone.utc).timestamp())}"[:40]
+        order = _rzp_client.order.create({
+            "amount": amount,
+            "currency": "INR",
+            "receipt": receipt,
+            "payment_capture": 1,
+            "notes": {"user_id": user.user_id, "plan": "PRO_QUARTERLY"},
+        })
+    except Exception as e:
+        logger.exception("Razorpay order create failed")
+        raise HTTPException(status_code=500, detail=f"Razorpay error: {str(e)}")
+
+    await db.payment_orders.insert_one({
+        "order_id": order["id"],
+        "user_id": user.user_id,
+        "amount": amount,
+        "currency": "INR",
+        "status": "CREATED",
+        "created_at": _iso_now(),
+    })
+    return {
+        "order_id": order["id"],
+        "amount": order["amount"],
+        "currency": order["currency"],
+        "key_id": RAZORPAY_KEY_ID,
+        "plan": "PRO_QUARTERLY",
+    }
+
+
+class VerifyPaymentRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+@api_router.post("/payment/verify")
+async def verify_payment(req: VerifyPaymentRequest, user: User = Depends(get_current_user)):
+    if not RAZORPAY_KEY_SECRET:
+        raise HTTPException(status_code=500, detail="Razorpay secret missing")
+    # HMAC-SHA256(order_id|payment_id, KEY_SECRET)
+    body = f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode()
+    expected = _hmac.new(RAZORPAY_KEY_SECRET.encode(), body, _hashlib.sha256).hexdigest()
+    if not _hmac.compare_digest(expected, req.razorpay_signature):
+        await db.payment_orders.update_one(
+            {"order_id": req.razorpay_order_id}, {"$set": {"status": "SIGNATURE_MISMATCH"}}
+        )
+        raise HTTPException(status_code=400, detail="Signature verification failed")
+
+    # Mark order paid
+    await db.payment_orders.update_one(
+        {"order_id": req.razorpay_order_id},
+        {"$set": {
+            "status": "PAID",
+            "payment_id": req.razorpay_payment_id,
+            "paid_at": _iso_now(),
+        }},
+    )
+
+    # Activate / extend subscription
+    now = datetime.now(timezone.utc)
+    existing = await _get_active_subscription(user.user_id)
+    if existing:
+        current_exp = existing.get("expires_at")
+        if isinstance(current_exp, str):
+            current_exp = datetime.fromisoformat(current_exp)
+            if current_exp.tzinfo is None:
+                current_exp = current_exp.replace(tzinfo=timezone.utc)
+        base = max(current_exp, now)
+    else:
+        base = now
+    new_expiry = base + timedelta(days=SUBSCRIPTION_DURATION_DAYS)
+    await db.subscriptions.update_one(
+        {"user_id": user.user_id, "status": "ACTIVE"},
+        {"$set": {
+            "user_id": user.user_id,
+            "plan": "PRO_QUARTERLY",
+            "status": "ACTIVE",
+            "activated_at": _iso_now(),
+            "expires_at": new_expiry.isoformat(),
+            "latest_order_id": req.razorpay_order_id,
+            "latest_payment_id": req.razorpay_payment_id,
+        }},
+        upsert=True,
+    )
+    return {"ok": True, "expires_at": new_expiry.isoformat(), "plan": "PRO_QUARTERLY"}
+
+
+# ==================== PREMIUM REPORT ====================
+@api_router.get("/report/me")
+async def generate_report(user: User = Depends(get_current_user)):
+    """AI-generated summary. Free users get preview; paid users get full report."""
+    sub = await _get_active_subscription(user.user_id)
+    is_paid = bool(sub)
+
+    days = await db.days.find({"user_id": user.user_id}, {"_id": 0}).sort("date", -1).limit(30).to_list(30)
+    reflections = await db.reflections.find({"user_id": user.user_id}, {"_id": 0}).sort("created_at", -1).limit(30).to_list(30)
+    quiz = await db.quiz_results.find_one({"user_id": user.user_id}, {"_id": 0})
+    diagnostics = await db.diagnostics.find({"user_id": user.user_id}, {"_id": 0}).sort("created_at", -1).limit(20).to_list(20)
+
+    total_pomos = sum(d.get("pomodoros_completed", 0) for d in days)
+    total_deposits = sum(d.get("recoveries_completed", 0) for d in days)
+    clean_days = sum(1 for d in days if d.get("committed") and not d.get("skip_count") and not d.get("reset_count"))
+    bug_counts = {}
+    for d in diagnostics:
+        bug_counts[d.get("bug", "UNKNOWN")] = bug_counts.get(d.get("bug", "UNKNOWN"), 0) + 1
+    avg_feel = round(sum(r["feeling_rating"] for r in reflections) / len(reflections), 2) if reflections else 0
+
+    report = {
+        "generated_at": _iso_now(),
+        "user": {"name": user.name, "email": user.email, "day_number": _compute_day_number(user.challenge_start_date)},
+        "reset_plan": (quiz or {}).get("reset_plan"),
+        "totals": {
+            "pomodoros": total_pomos,
+            "focus_minutes": total_pomos * 25,
+            "deposits": total_deposits,
+            "clean_days": clean_days,
+            "avg_feeling": avg_feel,
+        },
+        "bug_counts": bug_counts,
+        "days_sample": [{"date": d["date"], "completed": sum(1 for t in d.get("tasks", []) if t.get("completed")), "skip_count": d.get("skip_count",0), "reset_count": d.get("reset_count",0)} for d in days[:7]],
+        "recent_reflections": reflections[:5],
+        "is_paid": is_paid,
+        "paywall": None if is_paid else {
+            "message": "Unlock the full AI insight narrative + PDF download for ₹199 / 3 months (just ₹2.21 a day).",
+            "price_inr": 199,
+            "duration_days": SUBSCRIPTION_DURATION_DAYS,
+        },
+    }
+
+    if is_paid:
+        # AI narrative
+        try:
+            from emergentintegrations.llm.chat import LlmChat, UserMessage
+            chat = LlmChat(
+                api_key=EMERGENT_LLM_KEY,
+                session_id=f"report-{user.user_id}-{_iso_now()}",
+                system_message=(
+                    "You are an elite performance analyst. Given a user's operator protocol stats, write a sharp "
+                    "300-400 word progress report with 4 sections: STATE (where they are), WINS (specific numbers), "
+                    "LEAKS (drift patterns, repeated bugs), NEXT MOVE (1 concrete instruction). Use second person. "
+                    "Imperative. No preamble."
+                ),
+            ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+            summary_input = (
+                f"Day {report['user']['day_number']} of challenge. "
+                f"Totals: {report['totals']}. Bug counts: {bug_counts}. "
+                f"Recent reflections: {[r['text'] for r in reflections[:5]]}. "
+                f"Reset plan: {report['reset_plan']}"
+            )
+            msg = UserMessage(text=summary_input)
+            report["ai_narrative"] = str(await chat.send_message(msg)).strip()
+        except Exception:
+            logger.exception("Report AI narrative failed")
+            report["ai_narrative"] = "(AI narrative temporarily unavailable.)"
+
+    return report
+
+
 @api_router.get("/")
 async def root():
     return {"message": "Dopamine Loading Protocol API"}

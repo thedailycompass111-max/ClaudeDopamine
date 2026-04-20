@@ -1,0 +1,41 @@
+{
+  "summary": "Backend-only testing of the 3 go-live features (Onboarding Quiz with Claude AI reset plan, Daily Reflection journal, Razorpay ₹199/90-day subscription + paywalled Report). Wrote /app/backend/tests/test_go_live_features.py with 14 pytest cases covering quiz/reflection/subscription/payment/report + regression smoke. All 14 new tests pass; all 15 existing regression tests still pass. Razorpay create-order hits the real test API and returns a real order_id. HMAC-SHA256 signature verification is implemented correctly — bad sig → 400 (no subscription), valid sig → ok + subscription active for 90 days. No _id leaks detected on any of the new collections (quiz_results, reflections, subscriptions, payment_orders, days).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_go_live_features.py",
+    "/app/backend/tests/test_dopamine_protocol.py",
+    "/app/test_reports/pytest/pytest_go_live.xml",
+    "/app/test_reports/pytest/pytest_regression.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1177 lines — consider splitting quiz/reflection/subscription/report routers into separate modules for maintainability.",
+    "`_rzp_client` is constructed at import time; if RAZORPAY_KEY_ID is empty in env, /payment/create-order returns 500 with a generic message. Consider failing fast at startup with a clearer log line.",
+    "Quiz AI reset_plan silently falls back to a hardcoded default on ANY Claude exception (server.py:889 `except Exception: logger.exception(...)`). Consider surfacing a boolean `ai_generated: true/false` in the response so the frontend can indicate when the plan is AI-personalised vs. default fallback.",
+    "Quiz drift_score caps each likert at 5 + choice3 max 5 + multi uses len(v). Max possible score is ~60+ depending on multi answers — expose the normalised percentage or a cap so frontend can render a deterministic gauge.",
+    "/api/payment/verify trusts razorpay_order_id even if the order wasn't created via /payment/create-order (no ownership check against payment_orders collection for the current user). A valid HMAC over any synthetic order/payment pair activates a subscription. If Razorpay secret is ever leaked the damage is catastrophic; add a `db.payment_orders.find_one({'order_id': ..., 'user_id': user.user_id, 'status': 'CREATED'})` guard before signature check.",
+    "Reflection `day_number` default uses `_compute_day_number(user.challenge_start_date)` — no clamp if challenge hasn't started or is in future; could emit negative or zero values silently.",
+    "`/api/report/me` runs AI narrative only for paid users but builds a fresh chat session per call — for heavy users that's unbounded LLM spend. Consider caching the narrative for N minutes keyed by (user_id, last activity hash)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_go_live_features.py (new)"
+  ],
+  "success_rate": {
+    "backend": "100% (14/14 go-live + 15/15 regression)",
+    "frontend": "not tested (per review request: backend only)"
+  },
+  "test_credentials": "Ephemeral sessions created per-test via mongosh insert into users+user_sessions (see /app/memory/test_credentials.md). Cleaned up in teardown.",
+  "seed_data_creation": "Each test creates a fresh test-user-{ts} and its session, plus minimal reflection/quiz/order docs as needed; teardown deletes all rows for that user across users, user_sessions, quiz_results, reflections, subscriptions, payment_orders, days collections.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend go-live features are 100% green. If retesting, use /app/backend/tests/test_go_live_features.py — it auto-creates and cleans up test users. Razorpay test keys are in /app/backend/.env; the valid-signature positive test uses synthetic order_id/payment_id and computes HMAC-SHA256 client-side (the backend doesn't cross-check against Razorpay's order existence, only HMAC). Frontend UI wasn't tested in this iteration — /quiz, /pricing, /report, and the dashboard quiz-nudge banner still need playwright smoke tests if requested next.",
+  "rca of the issue": "N/A — no failures."
+}
