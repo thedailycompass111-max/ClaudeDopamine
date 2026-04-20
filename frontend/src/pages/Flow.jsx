@@ -6,6 +6,7 @@ import PrimingScreen from "../components/flow/PrimingScreen";
 import PomodoroScreen from "../components/flow/PomodoroScreen";
 import BreakScreen from "../components/flow/BreakScreen";
 import TsunamiUnlock from "../components/flow/TsunamiUnlock";
+import StrategicRecovery from "../components/flow/StrategicRecovery";
 
 export default function Flow() {
   const navigate = useNavigate();
@@ -16,7 +17,8 @@ export default function Flow() {
 
   const fetchDay = useCallback(async () => {
     try {
-      const { data } = await apiClient.get("/day/today");
+      const localHour = new Date().getHours();
+      const { data } = await apiClient.get(`/day/today?local_hour=${localHour}`);
       setDay(data);
       return data;
     } catch (e) {
@@ -74,6 +76,14 @@ export default function Flow() {
   }
 
   const phase = day.phase;
+
+  // Strategic Recovery — either actively running OR intercepting before next pomodoro/break
+  if (phase === "STRATEGIC_RECOVERY") {
+    return <StrategicRecovery day={day} onStarted={fetchDay} onComplete={advance} />;
+  }
+  if (day.needs_strategic_recovery && (phase === "BREAK" || phase === "POMODORO" || phase === "PRIMING")) {
+    return <StrategicRecovery day={day} onStarted={fetchDay} onComplete={advance} />;
+  }
 
   if (phase === "DEPRIVATION") {
     return <DeprivationLock remaining={day.phase_remaining} total={day.phase_duration} onComplete={advance} />;

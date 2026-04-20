@@ -27,6 +27,10 @@ DEPRIVATION_SECONDS = 30 * 60
 PRIMING_SECONDS = 2 * 60
 POMODORO_SECONDS = 25 * 60
 BREAK_SECONDS = 5 * 60
+STRATEGIC_RECOVERY_SECONDS = 15 * 60
+
+RECOVERY_TRIGGER_HOURS = {11, 15}  # 11:00 and 15:00 local hour triggers
+POMODOROS_BEFORE_RECOVERY = 2
 
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
@@ -240,10 +244,39 @@ def _phase_duration(phase: str) -> int:
         "PRIMING": PRIMING_SECONDS,
         "POMODORO": POMODORO_SECONDS,
         "BREAK": BREAK_SECONDS,
+        "STRATEGIC_RECOVERY": STRATEGIC_RECOVERY_SECONDS,
     }.get(phase, 0)
 
 
-def _serialize_day(day: dict) -> dict:
+def _needs_recovery(day: dict, local_hour: Optional[int]) -> bool:
+    """Detect if user should be forced into Strategic Recovery."""
+    if not day or not day.get("committed"):
+        return False
+    # Already in recovery or haven't started execution yet
+    if day.get("phase") in ("NOT_STARTED", "DEPRIVATION", "PRIMING", "STRATEGIC_RECOVERY", "COMPLETE"):
+        return False
+    # Trigger 1: completed >= N pomodoros since last recovery
+    if day.get("pomodoros_since_recovery", 0) >= POMODOROS_BEFORE_RECOVERY:
+        return True
+    # Trigger 2: local-hour energy dip AND at least 1 pomodoro done AND >2h since last recovery
+    if local_hour is not None and local_hour in RECOVERY_TRIGGER_HOURS:
+        last = day.get("last_recovery_at")
+        two_hours_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+        cleared = True
+        if last:
+            try:
+                last_dt = datetime.fromisoformat(last)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                cleared = last_dt < two_hours_ago
+            except Exception:
+                cleared = True
+        if cleared and day.get("pomodoros_since_recovery", 0) >= 1:
+            return True
+    return False
+
+
+def _serialize_day(day: dict, local_hour: Optional[int] = None) -> dict:
     out = dict(day)
     out.pop("_id", None)
     phase = out.get("phase", "NOT_STARTED")
@@ -257,13 +290,16 @@ def _serialize_day(day: dict) -> dict:
     out["skip_count"] = out.get("skip_count", 0)
     out["reset_count"] = out.get("reset_count", 0)
     out["drift_score"] = out["skip_count"] + out["reset_count"]
+    out["pomodoros_since_recovery"] = out.get("pomodoros_since_recovery", 0)
+    out["recovery_action"] = out.get("recovery_action")
+    out["needs_strategic_recovery"] = _needs_recovery(day, local_hour)
     return out
 
 
 @api_router.get("/day/today")
-async def get_today(user: User = Depends(get_current_user)):
+async def get_today(local_hour: Optional[int] = None, user: User = Depends(get_current_user)):
     day = await _get_or_create_today(user)
-    return _serialize_day(day)
+    return _serialize_day(day, local_hour=local_hour)
 
 
 @api_router.post("/day/commit")
@@ -319,14 +355,26 @@ async def advance_phase(user: User = Depends(get_current_user)):
         "DEPRIVATION": "PRIMING",
         "PRIMING": "POMODORO",
         "POMODORO": "BREAK",
-        "BREAK": "POMODORO",  # starts next pomodoro block — but only if task not complete
+        "BREAK": "POMODORO",  # loops on same task until user marks task done
+        "STRATEGIC_RECOVERY": "POMODORO",
     }
     next_phase = transitions.get(phase, "COMPLETE")
 
-    await db.days.update_one(
-        {"user_id": user.user_id, "date": today},
-        {"$set": {"phase": next_phase, "phase_started_at": _iso_now()}},
-    )
+    update = {"phase": next_phase, "phase_started_at": _iso_now()}
+    inc = {}
+    if phase == "POMODORO":
+        # count a completed pomodoro block
+        inc["pomodoros_since_recovery"] = 1
+    elif phase == "STRATEGIC_RECOVERY":
+        # finishing recovery resets the counter and records timestamp
+        update["pomodoros_since_recovery"] = 0
+        update["last_recovery_at"] = _iso_now()
+        update["recovery_action"] = None
+
+    mongo_update = {"$set": update}
+    if inc:
+        mongo_update["$inc"] = inc
+    await db.days.update_one({"user_id": user.user_id, "date": today}, mongo_update)
     updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
     return _serialize_day(updated)
 
@@ -378,6 +426,58 @@ async def skip_deprivation(user: User = Depends(get_current_user)):
     return _serialize_day(updated)
 
 
+RECOVERY_ACTIONS = {
+    "BREATHWORK": {
+        "title": "BREATHWORK / MEDITATION / LIGHT EXERCISE",
+        "instruction": "Inhale 4, hold 4, exhale 6. Stretch, shake out the body, or do slow meditation. No music, no screens.",
+    },
+    "WALK": {
+        "title": "WALK / SUNLIGHT",
+        "instruction": "Step away from the desk. Walk outside. Get direct sunlight on your face. No phone in hand.",
+    },
+    "SILENCE": {
+        "title": "ABSOLUTE SILENCE",
+        "instruction": "Sit in silence. Observe your own mind without judgment. Thoughts will race — just watch them pass.",
+    },
+    "MINDFUL_MEAL": {
+        "title": "MINDFUL MEAL",
+        "instruction": "Eat something. No phone, no TV, no laptop. Chew slowly. Taste the food. Protect your dopamine receptors.",
+    },
+}
+
+
+class RecoveryStartRequest(BaseModel):
+    action: str
+
+
+@api_router.get("/recovery/actions")
+async def list_recovery_actions(user: User = Depends(get_current_user)):
+    return {"actions": [{"key": k, **v} for k, v in RECOVERY_ACTIONS.items()]}
+
+
+@api_router.post("/day/start-recovery")
+async def start_recovery(req: RecoveryStartRequest, user: User = Depends(get_current_user)):
+    """Begin a Strategic Recovery session with the chosen replenishment action."""
+    if req.action not in RECOVERY_ACTIONS:
+        raise HTTPException(status_code=400, detail="Invalid recovery action")
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if not day or not day.get("committed"):
+        raise HTTPException(status_code=400, detail="Day not committed")
+    if day["phase"] in ("NOT_STARTED", "DEPRIVATION", "COMPLETE"):
+        raise HTTPException(status_code=400, detail="Cannot start recovery in this phase")
+    await db.days.update_one(
+        {"user_id": user.user_id, "date": today},
+        {"$set": {
+            "phase": "STRATEGIC_RECOVERY",
+            "phase_started_at": _iso_now(),
+            "recovery_action": req.action,
+        }},
+    )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
 @api_router.post("/day/complete-task")
 async def complete_task(user: User = Depends(get_current_user)):
     """Mark current task complete; advance to next task's PRIMING phase or COMPLETE the day."""
@@ -415,7 +515,8 @@ async def complete_task(user: User = Depends(get_current_user)):
                 "current_task_index": next_idx,
                 "phase": "PRIMING",
                 "phase_started_at": _iso_now(),
-                "priming_text": None,  # will be regenerated for new task
+                "priming_text": None,
+                "pomodoros_since_recovery": 0,  # fresh task = fresh counter
             }},
         )
     updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
