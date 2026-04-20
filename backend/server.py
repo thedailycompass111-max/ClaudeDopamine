@@ -951,6 +951,7 @@ import hashlib as _hashlib
 
 RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "")
 RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "")
+RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
 SUBSCRIPTION_PLAN_AMOUNT = 199 * 100  # paise
 SUBSCRIPTION_DURATION_DAYS = 90
 
@@ -1032,6 +1033,52 @@ class VerifyPaymentRequest(BaseModel):
     razorpay_signature: str
 
 
+async def _activate_subscription(user_id: str, order_id: str, payment_id: str, source: str = "CHECKOUT") -> dict:
+    """Idempotently activate/extend subscription. Returns (activated: bool, new_expiry_iso: str)."""
+    order_record = await db.payment_orders.find_one({"order_id": order_id}, {"_id": 0})
+    if order_record and order_record.get("status") == "PAID":
+        existing = await _get_active_subscription(user_id)
+        return {"already_active": True, "expires_at": existing.get("expires_at") if existing else None}
+
+    await db.payment_orders.update_one(
+        {"order_id": order_id},
+        {"$set": {
+            "status": "PAID",
+            "payment_id": payment_id,
+            "paid_at": _iso_now(),
+            "paid_via": source,
+        }},
+    )
+
+    now = datetime.now(timezone.utc)
+    existing = await _get_active_subscription(user_id)
+    if existing:
+        current_exp = existing.get("expires_at")
+        if isinstance(current_exp, str):
+            current_exp = datetime.fromisoformat(current_exp)
+            if current_exp.tzinfo is None:
+                current_exp = current_exp.replace(tzinfo=timezone.utc)
+        base = max(current_exp, now)
+    else:
+        base = now
+    new_expiry = base + timedelta(days=SUBSCRIPTION_DURATION_DAYS)
+    await db.subscriptions.update_one(
+        {"user_id": user_id, "status": "ACTIVE"},
+        {"$set": {
+            "user_id": user_id,
+            "plan": "PRO_QUARTERLY",
+            "status": "ACTIVE",
+            "activated_at": _iso_now(),
+            "expires_at": new_expiry.isoformat(),
+            "latest_order_id": order_id,
+            "latest_payment_id": payment_id,
+            "activated_via": source,
+        }},
+        upsert=True,
+    )
+    return {"already_active": False, "expires_at": new_expiry.isoformat()}
+
+
 @api_router.post("/payment/verify")
 async def verify_payment(req: VerifyPaymentRequest, user: User = Depends(get_current_user)):
     if not RAZORPAY_KEY_SECRET:
@@ -1045,7 +1092,9 @@ async def verify_payment(req: VerifyPaymentRequest, user: User = Depends(get_cur
     if not order_record:
         raise HTTPException(status_code=404, detail="Order not found for this user")
     if order_record.get("status") == "PAID":
-        raise HTTPException(status_code=400, detail="Order already paid")
+        # Webhook may have arrived first — idempotent return
+        sub = await _get_active_subscription(user.user_id)
+        return {"ok": True, "expires_at": sub.get("expires_at") if sub else None, "plan": "PRO_QUARTERLY", "already_active": True}
 
     # HMAC-SHA256(order_id|payment_id, KEY_SECRET)
     body = f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode()
@@ -1056,43 +1105,72 @@ async def verify_payment(req: VerifyPaymentRequest, user: User = Depends(get_cur
         )
         raise HTTPException(status_code=400, detail="Signature verification failed")
 
-    # Mark order paid
-    await db.payment_orders.update_one(
-        {"order_id": req.razorpay_order_id},
-        {"$set": {
-            "status": "PAID",
-            "payment_id": req.razorpay_payment_id,
-            "paid_at": _iso_now(),
-        }},
+    result = await _activate_subscription(
+        user.user_id, req.razorpay_order_id, req.razorpay_payment_id, source="CHECKOUT"
     )
+    return {"ok": True, "expires_at": result["expires_at"], "plan": "PRO_QUARTERLY"}
 
-    # Activate / extend subscription
-    now = datetime.now(timezone.utc)
-    existing = await _get_active_subscription(user.user_id)
-    if existing:
-        current_exp = existing.get("expires_at")
-        if isinstance(current_exp, str):
-            current_exp = datetime.fromisoformat(current_exp)
-            if current_exp.tzinfo is None:
-                current_exp = current_exp.replace(tzinfo=timezone.utc)
-        base = max(current_exp, now)
-    else:
-        base = now
-    new_expiry = base + timedelta(days=SUBSCRIPTION_DURATION_DAYS)
-    await db.subscriptions.update_one(
-        {"user_id": user.user_id, "status": "ACTIVE"},
-        {"$set": {
-            "user_id": user.user_id,
-            "plan": "PRO_QUARTERLY",
-            "status": "ACTIVE",
-            "activated_at": _iso_now(),
-            "expires_at": new_expiry.isoformat(),
-            "latest_order_id": req.razorpay_order_id,
-            "latest_payment_id": req.razorpay_payment_id,
-        }},
-        upsert=True,
-    )
-    return {"ok": True, "expires_at": new_expiry.isoformat(), "plan": "PRO_QUARTERLY"}
+
+@api_router.post("/payment/webhook")
+async def razorpay_webhook(request: Request):
+    """Razorpay webhook receiver. Verifies X-Razorpay-Signature and activates subscriptions
+    idempotently on payment.captured / order.paid events. Returns 200 for every verified
+    request so Razorpay doesn't retry unnecessarily.
+    """
+    raw = await request.body()
+    signature = request.headers.get("X-Razorpay-Signature", "")
+    if not RAZORPAY_WEBHOOK_SECRET:
+        logger.error("Webhook received but RAZORPAY_WEBHOOK_SECRET not configured")
+        raise HTTPException(status_code=500, detail="Webhook secret not configured")
+    expected = _hmac.new(RAZORPAY_WEBHOOK_SECRET.encode(), raw, _hashlib.sha256).hexdigest()
+    if not _hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=400, detail="Invalid webhook signature")
+
+    import json as _json
+    try:
+        payload = _json.loads(raw.decode())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    event = payload.get("event", "")
+    # Log every event for audit trail
+    await db.webhook_events.insert_one({
+        "event_id": payload.get("id") or f"wh_{uuid.uuid4().hex[:12]}",
+        "event": event,
+        "payload": payload,
+        "received_at": _iso_now(),
+    })
+
+    # Handle payment success events — both fire for a captured payment
+    if event in ("payment.captured", "order.paid"):
+        entity = payload.get("payload", {}).get("payment", {}).get("entity") or \
+                 payload.get("payload", {}).get("order", {}).get("entity") or {}
+        order_id = entity.get("order_id") or entity.get("id")
+        payment_id = entity.get("id") if event == "payment.captured" else entity.get("latest_payment_id")
+        if not order_id:
+            return {"ok": True, "ignored": True, "reason": "no order_id"}
+
+        order_record = await db.payment_orders.find_one({"order_id": order_id}, {"_id": 0})
+        if not order_record:
+            logger.warning(f"Webhook for unknown order {order_id}")
+            return {"ok": True, "ignored": True, "reason": "order not tracked"}
+
+        result = await _activate_subscription(
+            order_record["user_id"], order_id, payment_id or "unknown", source="WEBHOOK"
+        )
+        return {"ok": True, "event": event, "activated": not result.get("already_active")}
+
+    if event == "payment.failed":
+        entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
+        order_id = entity.get("order_id")
+        if order_id:
+            await db.payment_orders.update_one(
+                {"order_id": order_id},
+                {"$set": {"status": "FAILED", "failure_reason": entity.get("error_description", "")}},
+            )
+        return {"ok": True, "event": event}
+
+    return {"ok": True, "event": event, "ignored": True}
 
 
 # ==================== PREMIUM REPORT ====================
