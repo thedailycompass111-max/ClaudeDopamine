@@ -291,6 +291,9 @@ def _serialize_day(day: dict, local_hour: Optional[int] = None) -> dict:
     out["reset_count"] = out.get("reset_count", 0)
     out["drift_score"] = out["skip_count"] + out["reset_count"]
     out["pomodoros_since_recovery"] = out.get("pomodoros_since_recovery", 0)
+    out["pomodoros_completed"] = out.get("pomodoros_completed", 0)
+    out["recoveries_completed"] = out.get("recoveries_completed", 0)
+    out["focus_minutes"] = out["pomodoros_completed"] * 25
     out["recovery_action"] = out.get("recovery_action")
     out["needs_strategic_recovery"] = _needs_recovery(day, local_hour)
     return out
@@ -363,13 +366,15 @@ async def advance_phase(user: User = Depends(get_current_user)):
     update = {"phase": next_phase, "phase_started_at": _iso_now()}
     inc = {}
     if phase == "POMODORO":
-        # count a completed pomodoro block
+        # count a completed pomodoro block (both counters)
         inc["pomodoros_since_recovery"] = 1
+        inc["pomodoros_completed"] = 1
     elif phase == "STRATEGIC_RECOVERY":
         # finishing recovery resets the counter and records timestamp
         update["pomodoros_since_recovery"] = 0
         update["last_recovery_at"] = _iso_now()
         update["recovery_action"] = None
+        inc["recoveries_completed"] = 1
 
     mongo_update = {"$set": update}
     if inc:
@@ -607,6 +612,16 @@ async def get_history(user: User = Depends(get_current_user)):
                 continue  # today might be in progress — don't break streak yet
             break
 
+    # Weekly focus ledger (last 7 days)
+    today_date = datetime.now(timezone.utc).date()
+    week_cutoff = today_date - timedelta(days=6)
+    week_days = [d for d in days if datetime.strptime(d["date"], "%Y-%m-%d").date() >= week_cutoff]
+    weekly_pomos = sum(d.get("pomodoros_completed", 0) for d in week_days)
+    weekly_focus_min = weekly_pomos * 25
+    weekly_deposits = sum(d.get("recoveries_completed", 0) for d in week_days)
+    weekly_target_min = 5 * 8 * 60  # 40-hour workweek
+    deposits_per_focus_hour = round(weekly_deposits / (weekly_focus_min / 60), 2) if weekly_focus_min > 0 else 0
+
     return {
         "days": [_serialize_day(d) for d in days],
         "streak": streak,
@@ -616,6 +631,15 @@ async def get_history(user: User = Depends(get_current_user)):
             "total_skips": sum(d.get("skip_count", 0) for d in days),
             "total_resets": sum(d.get("reset_count", 0) for d in days),
             "clean_days": sum(1 for d in days if d.get("committed") and not d.get("skip_count") and not d.get("reset_count")),
+        },
+        "weekly_focus": {
+            "focus_minutes": weekly_focus_min,
+            "focus_hours": round(weekly_focus_min / 60, 1),
+            "pomodoros": weekly_pomos,
+            "deposits": weekly_deposits,
+            "target_minutes": weekly_target_min,
+            "progress_pct": min(100, round((weekly_focus_min / weekly_target_min) * 100)) if weekly_target_min else 0,
+            "deposits_per_focus_hour": deposits_per_focus_hour,
         },
     }
 

@@ -71,11 +71,11 @@ export default function StrategicRecovery({ day, onStarted, onComplete }) {
           </div>
         </div>
 
-        <div className="border-t border-white/20">
+        <div className="border-t border-white/20 pb-16 sm:pb-3">
           <div className="h-3 bg-white/10 relative">
             <div className="h-full bg-signal transition-all" style={{ width: `${pct}%` }} />
           </div>
-          <div className="flex justify-between px-6 py-3 label-tag text-white/40">
+          <div className="flex flex-col sm:flex-row gap-2 justify-between px-6 py-3 label-tag text-white/40">
             <span>TIMER LOCKED // NO SKIP</span>
             <span>DEPOSIT COMPLETES AT 00:00</span>
           </div>

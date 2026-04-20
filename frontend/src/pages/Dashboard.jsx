@@ -142,6 +142,61 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {/* 8-Hour Focus Day ledger */}
+      {history?.weekly_focus && (
+        <div className="border-b-2 border-black px-6 md:px-12 py-10" data-testid="weekly-focus-ledger">
+          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
+            <div>
+              <div className="label-tag text-muted-foreground mb-2">8-HOUR FOCUS DAY LEDGER // LAST 7 DAYS</div>
+              <h2 className="font-display text-3xl md:text-5xl font-black uppercase leading-[0.95] tracking-tighter">
+                <span className="text-signal">{history.weekly_focus.focus_hours}h</span> / {Math.round(history.weekly_focus.target_minutes / 60)}h TARGET
+              </h2>
+            </div>
+            <div className="label-tag text-muted-foreground">
+              {history.weekly_focus.pomodoros} POMODOROS // {history.weekly_focus.deposits} DEPOSITS
+            </div>
+          </div>
+
+          {/* Progress bar */}
+          <div className="brutal-border h-8 bg-white relative overflow-hidden mb-2">
+            <div
+              className="h-full bg-signal transition-all"
+              style={{ width: `${history.weekly_focus.progress_pct}%` }}
+              data-testid="focus-progress-bar"
+            />
+            <div className="absolute inset-0 flex items-center justify-center font-mono text-xs font-bold mix-blend-difference text-white">
+              {history.weekly_focus.progress_pct}%
+            </div>
+          </div>
+          <div className="flex justify-between label-tag text-muted-foreground">
+            <span>0h</span>
+            <span>WEEKLY TARGET: 40H</span>
+          </div>
+
+          {/* Sub-metrics */}
+          <div className="mt-6 grid grid-cols-3 brutal-border">
+            <div className="p-5 border-r-2 border-black">
+              <div className="label-tag text-muted-foreground">FOCUS MINUTES</div>
+              <div className="font-display text-3xl md:text-4xl font-black mt-1" data-testid="weekly-focus-min">{history.weekly_focus.focus_minutes}</div>
+            </div>
+            <div className="p-5 border-r-2 border-black">
+              <div className="label-tag text-muted-foreground">DEPOSITS MADE</div>
+              <div className="font-display text-3xl md:text-4xl font-black mt-1" data-testid="weekly-deposits">{history.weekly_focus.deposits}</div>
+            </div>
+            <div className="p-5">
+              <div className="label-tag text-muted-foreground">RATIO</div>
+              <div className="font-display text-3xl md:text-4xl font-black mt-1" data-testid="weekly-ratio">
+                {history.weekly_focus.deposits_per_focus_hour}
+              </div>
+              <div className="label-tag mt-1 text-muted-foreground">DEPOSITS / FOCUS HR</div>
+            </div>
+          </div>
+          <div className="mt-4 label-tag text-muted-foreground max-w-2xl">
+            [ HIGH FOCUS HOURS WITH TOO FEW DEPOSITS = BURNOUT RISK. TOO MANY DEPOSITS = UNDER-EXECUTION. ELITE RATIO: ~0.5 (ONE DEPOSIT EVERY 2 FOCUS HRS). ]
+          </div>
+        </div>
+      )}
+
       {/* CTA */}
       <div className="px-6 md:px-12 py-12 max-w-4xl">
         <div className="label-tag mb-4">PRIMARY ACTION</div>

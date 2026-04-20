@@ -26,12 +26,38 @@ export default function DeprivationLock({ remaining, total, onComplete }) {
       <div className="absolute inset-0 deprivation-grain pointer-events-none" />
 
       {/* Top bar */}
-      <div className="border-b border-white/20 flex justify-between items-center px-6 py-4 relative z-10">
+      <div className="border-b border-white/20 flex justify-between items-center px-6 py-4 relative z-10 gap-3">
         <div className="flex items-center gap-3">
           <div className="w-3 h-3 bg-signal ticker-blink" />
           <span className="label-tag">PHASE 02 // DEPRIVATION</span>
         </div>
-        <span className="label-tag text-white/50">HARD LOCK ACTIVE</span>
+        {!confirmSkip ? (
+          <button
+            onClick={() => setConfirmSkip(true)}
+            data-testid="deprivation-skip-btn"
+            className="label-tag text-white/50 hover:text-signal underline underline-offset-4"
+          >
+            SKIP →
+          </button>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onSkip}
+              disabled={skipping}
+              data-testid="deprivation-skip-confirm"
+              className="label-tag bg-signal text-white px-3 py-2 brutal-border border-white hover:bg-white hover:text-signal"
+            >
+              {skipping ? "SKIPPING..." : "YES // SKIP"}
+            </button>
+            <button
+              onClick={() => setConfirmSkip(false)}
+              data-testid="deprivation-skip-cancel"
+              className="label-tag text-white/60 hover:text-white"
+            >
+              CANCEL
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Centered void */}
@@ -51,42 +77,12 @@ export default function DeprivationLock({ remaining, total, onComplete }) {
       </div>
 
       {/* Progress bar */}
-      <div className="border-t border-white/20 relative z-10">
+      <div className="border-t border-white/20 relative z-10 pb-16 sm:pb-3">
         <div className="h-3 bg-white/10 relative">
           <div className="h-full bg-signal transition-all" style={{ width: `${pct}%` }} />
         </div>
-        <div className="flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center px-6 py-3">
-          <div className="label-tag text-white/40">
-            THE VOID IS THE PROTOCOL // DAYS 1–3 WILL FEEL LIKE HELL
-          </div>
-          {!confirmSkip ? (
-            <button
-              onClick={() => setConfirmSkip(true)}
-              data-testid="deprivation-skip-btn"
-              className="label-tag text-white/40 hover:text-signal underline underline-offset-4"
-            >
-              SKIP DEPRIVATION →
-            </button>
-          ) : (
-            <div className="flex items-center gap-3">
-              <span className="label-tag text-signal">ARE YOU SURE?</span>
-              <button
-                onClick={onSkip}
-                disabled={skipping}
-                data-testid="deprivation-skip-confirm"
-                className="label-tag bg-signal text-white px-3 py-2 brutal-border border-white hover:bg-white hover:text-signal"
-              >
-                {skipping ? "SKIPPING..." : "YES // SKIP"}
-              </button>
-              <button
-                onClick={() => setConfirmSkip(false)}
-                data-testid="deprivation-skip-cancel"
-                className="label-tag text-white/60 hover:text-white"
-              >
-                CANCEL
-              </button>
-            </div>
-          )}
+        <div className="px-6 py-3 label-tag text-white/40 text-center sm:text-left">
+          THE VOID IS THE PROTOCOL // DAYS 1–3 WILL FEEL LIKE HELL
         </div>
       </div>
     </div>
