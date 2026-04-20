@@ -63,3 +63,13 @@ Only Task 1 has the 30-min deprivation. Subsequent tasks ride the tsunami straig
 - "STUCK?" entry button on Pomodoro screen and Dashboard (when day in progress)
 - Recovery completion resets current task back to PRIMING phase so user re-enters the loop
 - Export endpoint v2 includes diagnostics
+
+## Feb 2026 — v1.3 Monetization Launch (Go-Live Features)
+- **Onboarding Quiz** (15 questions, 3 types: likert5/choice3/multi) → Claude-generated Reset Plan with potential_realization/idea_execution/self_esteem labels + headline/diagnosis/3 recommendations + drift_score (0-60)
+- **Daily Reflection** — feeling rating 1-5 + text, auto-prompted when day phase=COMPLETE, history tracked with avg_rating + 7d avg
+- **Razorpay Payment** — ₹199 / 90 days (₹2.21/day framing), test keys live. `/api/payment/create-order` + `/api/payment/verify` with HMAC-SHA256 + ownership check (order must belong to authenticated user before signature verification)
+- **Subscription model** — `/api/subscription/me`, extends expiry on repeat purchase, auto-expires old records
+- **Paywalled Report** — `/api/report/me` returns free stats always; AI-narrative section + PDF download locked until subscription active
+- **PDF Report** — browser-native Print → Save as PDF via `window.open` + styled HTML
+- **Dashboard quiz nudge** — one-time banner for new users who haven't completed the scan
+- **Test coverage** — 14 new backend tests (pytest), 15 regression tests, all 29 passing

@@ -1036,6 +1036,17 @@ class VerifyPaymentRequest(BaseModel):
 async def verify_payment(req: VerifyPaymentRequest, user: User = Depends(get_current_user)):
     if not RAZORPAY_KEY_SECRET:
         raise HTTPException(status_code=500, detail="Razorpay secret missing")
+
+    # Ownership check — order must belong to this user and be in CREATED state
+    order_record = await db.payment_orders.find_one(
+        {"order_id": req.razorpay_order_id, "user_id": user.user_id},
+        {"_id": 0},
+    )
+    if not order_record:
+        raise HTTPException(status_code=404, detail="Order not found for this user")
+    if order_record.get("status") == "PAID":
+        raise HTTPException(status_code=400, detail="Order already paid")
+
     # HMAC-SHA256(order_id|payment_id, KEY_SECRET)
     body = f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode()
     expected = _hmac.new(RAZORPAY_KEY_SECRET.encode(), body, _hashlib.sha256).hexdigest()
