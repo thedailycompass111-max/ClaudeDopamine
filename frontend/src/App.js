@@ -9,6 +9,7 @@ import Dashboard from "@/pages/Dashboard";
 import PlanDay from "@/pages/PlanDay";
 import Flow from "@/pages/Flow";
 import History from "@/pages/History";
+import Diagnostic from "@/pages/Diagnostic";
 import { Toaster } from "@/components/ui/sonner";
 
 function AppRouter() {
@@ -24,6 +25,7 @@ function AppRouter() {
       <Route path="/plan" element={<ProtectedRoute><PlanDay /></ProtectedRoute>} />
       <Route path="/flow" element={<ProtectedRoute><Flow /></ProtectedRoute>} />
       <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
+      <Route path="/diagnostic" element={<ProtectedRoute><Diagnostic /></ProtectedRoute>} />
       <Route path="*" element={<Login />} />
     </Routes>
   );

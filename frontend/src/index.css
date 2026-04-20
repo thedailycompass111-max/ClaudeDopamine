@@ -121,3 +121,5 @@
   100% { transform: scale(0.9); opacity: 0.4; }
 }
 .slow-breath { animation: slowBreath 10s ease-in-out infinite; }
+
+.breath-orb { border-radius: 9999px !important; }

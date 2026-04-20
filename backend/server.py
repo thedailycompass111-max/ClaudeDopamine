@@ -451,20 +451,149 @@ async def get_history(user: User = Depends(get_current_user)):
     }
 
 
+# ---------- DIAGNOSTIC TEARDOWN ----------
+BUG_FIXES = {
+    "IDENTITY_MISMATCH": {
+        "title": "IDENTITY MISMATCH",
+        "diagnosis": "You see yourself as a thinker. Your brain rejects messy execution because it doesn't match the self-image.",
+        "fix": "DROP THE IDENTITY. You are not a thinker right now. You are a builder. Builders ship ugly first drafts. Open the file. Type one bad sentence. Identity follows action — not the reverse.",
+    },
+    "PERFECT_TIMING": {
+        "title": "PERFECT TIMING FALLACY",
+        "diagnosis": "You're waiting to feel ready. Readiness is a myth your brain invented to delay discomfort.",
+        "fix": "READINESS COMES AFTER ACTION, NEVER BEFORE. Start in the next 60 seconds with the worst possible version. The right moment is now because you said it would be now.",
+    },
+    "EGO_PROTECTION": {
+        "title": "EGO PROTECTION / FEAR OF FAILURE",
+        "diagnosis": "You're keeping the dream perfect in your head to protect your unearned self-image from the reality of failing.",
+        "fix": "TRADE THE FANTASY FOR EVIDENCE. A real bad attempt beats an imaginary perfect one. Make it visibly imperfect on purpose so the ego loses its grip and your hands take over.",
+    },
+    "OVERTHINKING": {
+        "title": "OVERTHINKING LOOP",
+        "diagnosis": "You're burning your mental battery in simulation. Analysis is theft when it replaces the first physical move.",
+        "fix": "SHUT THE MIND DOWN. Move the body. Open the tool. Touch the keyboard, the pen, the canvas. The first physical action breaks the loop — there is no thinking your way out of overthinking.",
+    },
+}
+
+
+class DiagnosticRequest(BaseModel):
+    observation: str
+    bug: str
+    task_text: Optional[str] = None
+
+
+@api_router.get("/diagnostic/bugs")
+async def list_bugs(user: User = Depends(get_current_user)):
+    return {"bugs": [{"key": k, **v} for k, v in BUG_FIXES.items()]}
+
+
+@api_router.post("/diagnostic")
+async def create_diagnostic(req: DiagnosticRequest, user: User = Depends(get_current_user)):
+    if req.bug not in BUG_FIXES:
+        raise HTTPException(status_code=400, detail="Invalid bug key")
+    if not req.observation or len(req.observation.strip()) < 5:
+        raise HTTPException(status_code=400, detail="Observation must be at least 5 characters")
+
+    bug_info = BUG_FIXES[req.bug]
+
+    # AI-personalized fix line (1 sentence) — falls back to static fix on failure
+    personalized_fix = bug_info["fix"]
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"diag-{user.user_id}-{uuid.uuid4().hex[:6]}",
+            system_message=(
+                "You are a no-nonsense execution coach. Given a user's observation about why "
+                "they're stuck and the diagnosed bug, write ONE direct, second-person sentence "
+                "(max 25 words) that overrides the excuse and forces immediate physical action. "
+                "No fluff, no preamble, no emojis. Imperative voice."
+            ),
+        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        msg = UserMessage(text=(
+            f"Bug diagnosed: {bug_info['title']}\n"
+            f"Standard fix: {bug_info['fix']}\n"
+            f"Their observation: {req.observation.strip()}\n"
+            f"Task they're stuck on: {req.task_text or 'unknown'}\n\n"
+            "Write the override sentence now."
+        ))
+        ai_text = str(await chat.send_message(msg)).strip().strip('"')
+        if ai_text and len(ai_text) < 300:
+            personalized_fix = ai_text
+    except Exception:
+        logger.exception("Diagnostic AI fix failed")
+
+    diag_doc = {
+        "diagnostic_id": f"diag_{uuid.uuid4().hex[:12]}",
+        "user_id": user.user_id,
+        "date": _today_str(),
+        "task_text": req.task_text,
+        "observation": req.observation.strip(),
+        "bug": req.bug,
+        "bug_title": bug_info["title"],
+        "diagnosis": bug_info["diagnosis"],
+        "system_fix": bug_info["fix"],
+        "personalized_fix": personalized_fix,
+        "recovery_completed": False,
+        "created_at": _iso_now(),
+    }
+    await db.diagnostics.insert_one(dict(diag_doc))
+    diag_doc.pop("_id", None)
+    return diag_doc
+
+
+@api_router.post("/diagnostic/{diagnostic_id}/recovery-complete")
+async def complete_recovery(diagnostic_id: str, user: User = Depends(get_current_user)):
+    """Mark the active recovery session as completed and reset current task to PRIMING."""
+    diag = await db.diagnostics.find_one(
+        {"diagnostic_id": diagnostic_id, "user_id": user.user_id}, {"_id": 0}
+    )
+    if not diag:
+        raise HTTPException(status_code=404, detail="Diagnostic not found")
+    await db.diagnostics.update_one(
+        {"diagnostic_id": diagnostic_id},
+        {"$set": {"recovery_completed": True, "recovery_completed_at": _iso_now()}},
+    )
+    # Reset today's phase back to PRIMING for the current task so they re-enter the loop
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if day and day.get("committed") and day.get("phase") not in ("COMPLETE", "NOT_STARTED"):
+        await db.days.update_one(
+            {"user_id": user.user_id, "date": today},
+            {"$set": {"phase": "PRIMING", "phase_started_at": _iso_now(), "priming_text": None}},
+        )
+    return {"ok": True}
+
+
+@api_router.get("/diagnostic/recent")
+async def recent_diagnostics(user: User = Depends(get_current_user)):
+    cursor = db.diagnostics.find({"user_id": user.user_id}, {"_id": 0}).sort("created_at", -1).limit(20)
+    items = await cursor.to_list(20)
+    # Aggregate by bug type for self-awareness
+    counts = {}
+    for d in items:
+        counts[d["bug"]] = counts.get(d["bug"], 0) + 1
+    return {"diagnostics": items, "bug_counts": counts}
+
+
 @api_router.get("/export")
 async def export_my_data(user: User = Depends(get_current_user)):
     """One-click export — returns ALL user data as JSON for backup/migration."""
     days_cursor = db.days.find({"user_id": user.user_id}, {"_id": 0})
     days = await days_cursor.to_list(length=None)
+    diags_cursor = db.diagnostics.find({"user_id": user.user_id}, {"_id": 0})
+    diagnostics = await diags_cursor.to_list(length=None)
     return {
         "exported_at": _iso_now(),
-        "schema_version": 1,
+        "schema_version": 2,
         "user": user.model_dump(),
         "days": days,
+        "diagnostics": diagnostics,
         "stats": {
             "total_days": len(days),
             "completed_days": sum(1 for d in days if d.get("tasks") and all(t.get("completed") for t in d["tasks"])),
             "current_day_number": _compute_day_number(user.challenge_start_date),
+            "total_diagnostics": len(diagnostics),
         },
     }
 

@@ -1,7 +1,9 @@
 import React, { useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { fmtTime } from "../../lib/api";
 
 export default function PomodoroScreen({ task, remaining, total, onComplete, onTaskDone, taskNumber, totalTasks }) {
+  const navigate = useNavigate();
   useEffect(() => {
     if (remaining <= 0) onComplete();
   }, [remaining, onComplete]);
@@ -46,13 +48,22 @@ export default function PomodoroScreen({ task, remaining, total, onComplete, onT
           <div className="label-tag text-muted-foreground">
             Finish early? Mark the task complete to trigger the tsunami.
           </div>
-          <button
-            onClick={onTaskDone}
-            data-testid="task-done-btn"
-            className="brutal-border bg-black text-white px-6 py-3 font-display text-lg font-black uppercase hover:bg-signal transition-colors hard-shadow-sm"
-          >
-            MARK TASK DONE →
-          </button>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              onClick={() => navigate("/diagnostic", { state: { taskText: task?.text } })}
+              data-testid="stuck-btn"
+              className="brutal-border bg-white text-black px-6 py-3 font-display text-lg font-black uppercase hover:bg-signal hover:text-white hover:border-signal transition-colors hard-shadow-sm"
+            >
+              STUCK? → DIAGNOSE
+            </button>
+            <button
+              onClick={onTaskDone}
+              data-testid="task-done-btn"
+              className="brutal-border bg-black text-white px-6 py-3 font-display text-lg font-black uppercase hover:bg-signal transition-colors hard-shadow-sm"
+            >
+              MARK TASK DONE →
+            </button>
+          </div>
         </div>
       </div>
     </div>

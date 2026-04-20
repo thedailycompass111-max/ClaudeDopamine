@@ -127,6 +127,15 @@ export default function Dashboard() {
       <div className="px-6 md:px-12 py-12 max-w-4xl">
         <div className="label-tag mb-4">PRIMARY ACTION</div>
         {primaryCta()}
+        {hasCommitted && phase !== "COMPLETE" && (
+          <button
+            onClick={() => navigate("/diagnostic", { state: { taskText: today?.tasks?.[today?.current_task_index]?.text } })}
+            data-testid="dashboard-stuck-btn"
+            className="mt-4 brutal-border bg-white text-black px-6 py-3 font-display text-base font-black uppercase hover:bg-signal hover:text-white hover:border-signal transition-colors w-full sm:w-auto"
+          >
+            STUCK? RUN DIAGNOSTIC TEARDOWN →
+          </button>
+        )}
       </div>
 
       {/* Committed tasks preview (locked view) */}

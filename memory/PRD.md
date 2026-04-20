@@ -55,3 +55,11 @@ Only Task 1 has the 30-min deprivation. Subsequent tasks ride the tsunami straig
 - Collect real user feedback on the 30-min deprivation feel
 - Add Active Recovery prompt trigger
 - Add PWA manifest so users can install on mobile
+
+## Feb 2026 — v1.1 Diagnostic Teardown
+- New backend endpoints: `GET /api/diagnostic/bugs`, `POST /api/diagnostic`, `POST /api/diagnostic/{id}/recovery-complete`, `GET /api/diagnostic/recent`
+- New `diagnostics` collection (diagnostic_id, user_id, date, observation, bug, system_fix, personalized_fix via Claude, recovery_completed)
+- New `/diagnostic` page — 4-step wizard: Observe → Diagnose (4 bugs) → Fix (AI override + standard) → Active Recovery (5-min breathwork timer)
+- "STUCK?" entry button on Pomodoro screen and Dashboard (when day in progress)
+- Recovery completion resets current task back to PRIMING phase so user re-enters the loop
+- Export endpoint v2 includes diagnostics
