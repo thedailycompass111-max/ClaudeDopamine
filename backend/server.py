@@ -1,72 +1,479 @@
-from fastapi import FastAPI, APIRouter
+"""Dopamine Loading Protocol — FastAPI backend."""
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends
+from fastapi.responses import JSONResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field
+from typing import List, Optional
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import httpx
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 
-# Create a router with the /api prefix
+# Protocol timing (seconds)
+DEPRIVATION_SECONDS = 30 * 60
+PRIMING_SECONDS = 2 * 60
+POMODORO_SECONDS = 25 * 60
+BREAK_SECONDS = 5 * 60
+
+app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+# ---------- MODELS ----------
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    challenge_start_date: Optional[str] = None  # YYYY-MM-DD string
+    created_at: datetime
 
-# Add your routes to the router instead of directly to app
+
+class Task(BaseModel):
+    id: str
+    text: str
+    energy: str  # HIGH / MED / LOW
+    completed: bool = False
+    completed_at: Optional[str] = None
+
+
+class Day(BaseModel):
+    user_id: str
+    date: str  # YYYY-MM-DD
+    day_number: int  # 1..5+
+    tasks: List[Task]
+    current_task_index: int = 0
+    phase: str = "NOT_STARTED"  # NOT_STARTED, DEPRIVATION, PRIMING, POMODORO, BREAK, COMPLETE
+    phase_started_at: Optional[str] = None
+    priming_text: Optional[str] = None
+    committed: bool = False
+
+
+class CommitRequest(BaseModel):
+    tasks: List[dict]  # [{text, energy}, ...] expected length 3
+
+
+class AIPrimeRequest(BaseModel):
+    task_text: str
+
+
+# ---------- AUTH HELPERS ----------
+async def get_current_user(request: Request) -> User:
+    """Resolve the current user from cookie or Authorization header."""
+    token = request.cookies.get("session_token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    expires_at = session.get("expires_at")
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Session expired")
+
+    user_doc = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="User not found")
+    return User(**user_doc)
+
+
+def _today_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ---------- AUTH ROUTES ----------
+# REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+@api_router.post("/auth/session")
+async def create_session(request: Request, response: Response):
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="session_id required")
+
+    async with httpx.AsyncClient(timeout=15) as client_http:
+        r = await client_http.get(
+            "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+            headers={"X-Session-ID": session_id},
+        )
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid session_id")
+    data = r.json()
+
+    # Upsert user
+    existing = await db.users.find_one({"email": data["email"]}, {"_id": 0})
+    if existing:
+        user_id = existing["user_id"]
+        await db.users.update_one(
+            {"user_id": user_id},
+            {"$set": {"name": data["name"], "picture": data.get("picture")}},
+        )
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one({
+            "user_id": user_id,
+            "email": data["email"],
+            "name": data["name"],
+            "picture": data.get("picture"),
+            "challenge_start_date": _today_str(),
+            "created_at": _iso_now(),
+        })
+
+    session_token = data["session_token"]
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": _iso_now(),
+    })
+
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+        max_age=7 * 24 * 60 * 60,
+    )
+    user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    return {"user": user_doc, "session_token": session_token}
+
+
+@api_router.get("/auth/me")
+async def auth_me(user: User = Depends(get_current_user)):
+    return user.model_dump()
+
+
+@api_router.post("/auth/logout")
+async def logout(request: Request, response: Response):
+    token = request.cookies.get("session_token")
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    response.delete_cookie("session_token", path="/")
+    return {"ok": True}
+
+
+# ---------- DAY FLOW ----------
+def _compute_day_number(challenge_start: Optional[str]) -> int:
+    if not challenge_start:
+        return 1
+    start = datetime.strptime(challenge_start, "%Y-%m-%d").date()
+    today = datetime.now(timezone.utc).date()
+    return (today - start).days + 1
+
+
+async def _get_or_create_today(user: User) -> dict:
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if day:
+        return day
+    new_day = {
+        "user_id": user.user_id,
+        "date": today,
+        "day_number": _compute_day_number(user.challenge_start_date),
+        "tasks": [],
+        "current_task_index": 0,
+        "phase": "NOT_STARTED",
+        "phase_started_at": None,
+        "priming_text": None,
+        "committed": False,
+    }
+    await db.days.insert_one(dict(new_day))
+    return new_day
+
+
+def _elapsed(phase_started_at: Optional[str]) -> int:
+    if not phase_started_at:
+        return 0
+    started = datetime.fromisoformat(phase_started_at)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return int((datetime.now(timezone.utc) - started).total_seconds())
+
+
+def _phase_duration(phase: str) -> int:
+    return {
+        "DEPRIVATION": DEPRIVATION_SECONDS,
+        "PRIMING": PRIMING_SECONDS,
+        "POMODORO": POMODORO_SECONDS,
+        "BREAK": BREAK_SECONDS,
+    }.get(phase, 0)
+
+
+def _serialize_day(day: dict) -> dict:
+    out = dict(day)
+    out.pop("_id", None)
+    phase = out.get("phase", "NOT_STARTED")
+    duration = _phase_duration(phase)
+    elapsed = _elapsed(out.get("phase_started_at"))
+    remaining = max(0, duration - elapsed) if duration else 0
+    out["phase_duration"] = duration
+    out["phase_elapsed"] = elapsed
+    out["phase_remaining"] = remaining
+    out["phase_complete"] = duration > 0 and elapsed >= duration
+    return out
+
+
+@api_router.get("/day/today")
+async def get_today(user: User = Depends(get_current_user)):
+    day = await _get_or_create_today(user)
+    return _serialize_day(day)
+
+
+@api_router.post("/day/commit")
+async def commit_day(req: CommitRequest, user: User = Depends(get_current_user)):
+    if len(req.tasks) != 3:
+        raise HTTPException(status_code=400, detail="Exactly 3 tasks required")
+    today = _today_str()
+    day = await _get_or_create_today(user)
+    if day.get("committed"):
+        raise HTTPException(status_code=400, detail="Day already committed — locked in")
+
+    tasks = [{
+        "id": uuid.uuid4().hex[:8],
+        "text": t.get("text", "").strip(),
+        "energy": t.get("energy", "MED"),
+        "completed": False,
+        "completed_at": None,
+    } for t in req.tasks]
+
+    for t in tasks:
+        if not t["text"]:
+            raise HTTPException(status_code=400, detail="Empty task")
+
+    await db.days.update_one(
+        {"user_id": user.user_id, "date": today},
+        {"$set": {
+            "tasks": tasks,
+            "committed": True,
+            "phase": "DEPRIVATION",
+            "phase_started_at": _iso_now(),
+            "current_task_index": 0,
+        }},
+    )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
+@api_router.post("/day/advance")
+async def advance_phase(user: User = Depends(get_current_user)):
+    """Advance to next phase if current phase is complete."""
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if not day or not day.get("committed"):
+        raise HTTPException(status_code=400, detail="Day not committed")
+
+    phase = day["phase"]
+    duration = _phase_duration(phase)
+    elapsed = _elapsed(day.get("phase_started_at"))
+    if duration > 0 and elapsed < duration:
+        raise HTTPException(status_code=400, detail="Phase not complete yet")
+
+    transitions = {
+        "DEPRIVATION": "PRIMING",
+        "PRIMING": "POMODORO",
+        "POMODORO": "BREAK",
+        "BREAK": "POMODORO",  # starts next pomodoro block — but only if task not complete
+    }
+    next_phase = transitions.get(phase, "COMPLETE")
+
+    await db.days.update_one(
+        {"user_id": user.user_id, "date": today},
+        {"$set": {"phase": next_phase, "phase_started_at": _iso_now()}},
+    )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
+@api_router.post("/day/complete-task")
+async def complete_task(user: User = Depends(get_current_user)):
+    """Mark current task complete; advance to next task's PRIMING phase or COMPLETE the day."""
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if not day or not day.get("committed"):
+        raise HTTPException(status_code=400, detail="Day not committed")
+
+    idx = day["current_task_index"]
+    tasks = day["tasks"]
+    if idx >= len(tasks):
+        raise HTTPException(status_code=400, detail="No more tasks")
+
+    tasks[idx]["completed"] = True
+    tasks[idx]["completed_at"] = _iso_now()
+    next_idx = idx + 1
+
+    if next_idx >= len(tasks):
+        # All tasks done — complete day
+        await db.days.update_one(
+            {"user_id": user.user_id, "date": today},
+            {"$set": {
+                "tasks": tasks,
+                "current_task_index": next_idx,
+                "phase": "COMPLETE",
+                "phase_started_at": _iso_now(),
+            }},
+        )
+    else:
+        # Move to next task; skip deprivation (only for Task 1) — go straight to PRIMING
+        await db.days.update_one(
+            {"user_id": user.user_id, "date": today},
+            {"$set": {
+                "tasks": tasks,
+                "current_task_index": next_idx,
+                "phase": "PRIMING",
+                "phase_started_at": _iso_now(),
+                "priming_text": None,  # will be regenerated for new task
+            }},
+        )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
+# ---------- AI ROUTES ----------
+@api_router.post("/ai/prime")
+async def ai_prime(req: AIPrimeRequest, user: User = Depends(get_current_user)):
+    """Generate a 2-3 sentence priming visualization for a task."""
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+
+    # Return cached if same task already primed
+    if day and day.get("priming_text"):
+        idx = day["current_task_index"]
+        if idx < len(day["tasks"]) and day["tasks"][idx]["text"] == req.task_text:
+            return {"text": day["priming_text"]}
+
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"prime-{user.user_id}-{today}",
+            system_message=(
+                "You are a ruthless performance coach inside the 'Dopamine Loading Protocol'. "
+                "Given a task, write a 2-3 sentence priming visualization in second person "
+                "('You see yourself...'). Make it concrete, sensory, and charged. No fluff, no emojis, no preamble. "
+                "Stop at 3 sentences max."
+            ),
+        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        msg = UserMessage(text=f"Task: {req.task_text}\n\nWrite the priming visualization now.")
+        text = await chat.send_message(msg)
+        text = str(text).strip()
+    except Exception:
+        logger.exception("AI prime failed")
+        text = (
+            f"You see yourself executing '{req.task_text}' with absolute precision. "
+            "Every keystroke, every decision — clean, committed. When it's done, "
+            "the win is already yours."
+        )
+
+    if day:
+        await db.days.update_one(
+            {"user_id": user.user_id, "date": today},
+            {"$set": {"priming_text": text}},
+        )
+    return {"text": text}
+
+
+@api_router.post("/ai/recovery")
+async def ai_recovery(user: User = Depends(get_current_user)):
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"recovery-{user.user_id}-{_iso_now()}",
+            system_message=(
+                "You are a neurochemistry-aware coach. Prescribe a single specific 10-15 minute "
+                "active recovery action (walk, breathwork, stretch). 2 sentences only. No emojis."
+            ),
+        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        msg = UserMessage(text="Prescribe the recovery now.")
+        text = str(await chat.send_message(msg)).strip()
+    except Exception:
+        text = "Walk outside for 10 minutes without your phone. Breathe in 4, out 6 — let the neurochemical tank refill."
+    return {"text": text}
+
+
+# ---------- HISTORY ----------
+@api_router.get("/history")
+async def get_history(user: User = Depends(get_current_user)):
+    days_cursor = db.days.find({"user_id": user.user_id}, {"_id": 0}).sort("date", -1).limit(30)
+    days = await days_cursor.to_list(30)
+
+    # Compute streak: consecutive days (ending today or yesterday) where all tasks completed
+    today = datetime.now(timezone.utc).date()
+    streak = 0
+    by_date = {d["date"]: d for d in days}
+    for i in range(0, 60):
+        check = today - timedelta(days=i)
+        key = check.strftime("%Y-%m-%d")
+        d = by_date.get(key)
+        if d and d.get("committed") and d.get("tasks") and all(t["completed"] for t in d["tasks"]):
+            streak += 1
+        else:
+            if i == 0:
+                continue  # today might be in progress — don't break streak yet
+            break
+
+    return {
+        "days": [_serialize_day(d) for d in days],
+        "streak": streak,
+        "challenge_start_date": user.challenge_start_date,
+        "current_day_number": _compute_day_number(user.challenge_start_date),
+    }
+
+
+@api_router.get("/export")
+async def export_my_data(user: User = Depends(get_current_user)):
+    """One-click export — returns ALL user data as JSON for backup/migration."""
+    days_cursor = db.days.find({"user_id": user.user_id}, {"_id": 0})
+    days = await days_cursor.to_list(length=None)
+    return {
+        "exported_at": _iso_now(),
+        "schema_version": 1,
+        "user": user.model_dump(),
+        "days": days,
+        "stats": {
+            "total_days": len(days),
+            "completed_days": sum(1 for d in days if d.get("tasks") and all(t.get("completed") for t in d["tasks"])),
+            "current_day_number": _compute_day_number(user.challenge_start_date),
+        },
+    }
+
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Dopamine Loading Protocol API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
 app.include_router(api_router)
 
 app.add_middleware(
@@ -77,12 +484,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
