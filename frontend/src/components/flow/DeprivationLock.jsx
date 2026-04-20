@@ -1,10 +1,23 @@
-import React, { useEffect } from "react";
-import { fmtTime } from "../../lib/api";
+import React, { useEffect, useState } from "react";
+import { fmtTime, apiClient } from "../../lib/api";
 
 export default function DeprivationLock({ remaining, total, onComplete }) {
+  const [skipping, setSkipping] = useState(false);
+  const [confirmSkip, setConfirmSkip] = useState(false);
+
   useEffect(() => {
     if (remaining <= 0) onComplete();
   }, [remaining, onComplete]);
+
+  const onSkip = async () => {
+    setSkipping(true);
+    try {
+      await apiClient.post("/day/skip-deprivation");
+      onComplete();
+    } catch (e) {
+      setSkipping(false);
+    }
+  };
 
   const pct = total > 0 ? ((total - remaining) / total) * 100 : 0;
 
@@ -42,9 +55,38 @@ export default function DeprivationLock({ remaining, total, onComplete }) {
         <div className="h-3 bg-white/10 relative">
           <div className="h-full bg-signal transition-all" style={{ width: `${pct}%` }} />
         </div>
-        <div className="flex justify-between px-6 py-3 label-tag text-white/40">
-          <span>NO SKIP BUTTON</span>
-          <span>THE VOID IS THE PROTOCOL</span>
+        <div className="flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center px-6 py-3">
+          <div className="label-tag text-white/40">
+            THE VOID IS THE PROTOCOL // DAYS 1–3 WILL FEEL LIKE HELL
+          </div>
+          {!confirmSkip ? (
+            <button
+              onClick={() => setConfirmSkip(true)}
+              data-testid="deprivation-skip-btn"
+              className="label-tag text-white/40 hover:text-signal underline underline-offset-4"
+            >
+              SKIP DEPRIVATION →
+            </button>
+          ) : (
+            <div className="flex items-center gap-3">
+              <span className="label-tag text-signal">ARE YOU SURE?</span>
+              <button
+                onClick={onSkip}
+                disabled={skipping}
+                data-testid="deprivation-skip-confirm"
+                className="label-tag bg-signal text-white px-3 py-2 brutal-border border-white hover:bg-white hover:text-signal"
+              >
+                {skipping ? "SKIPPING..." : "YES // SKIP"}
+              </button>
+              <button
+                onClick={() => setConfirmSkip(false)}
+                data-testid="deprivation-skip-cancel"
+                className="label-tag text-white/60 hover:text-white"
+              >
+                CANCEL
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

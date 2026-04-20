@@ -315,6 +315,43 @@ async def advance_phase(user: User = Depends(get_current_user)):
     return _serialize_day(updated)
 
 
+@api_router.post("/day/reset")
+async def reset_day(user: User = Depends(get_current_user)):
+    """Reset today's day — clears tasks, phase, commit status. Destructive."""
+    today = _today_str()
+    await db.days.update_one(
+        {"user_id": user.user_id, "date": today},
+        {"$set": {
+            "tasks": [],
+            "current_task_index": 0,
+            "phase": "NOT_STARTED",
+            "phase_started_at": None,
+            "priming_text": None,
+            "committed": False,
+        }},
+        upsert=True,
+    )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
+@api_router.post("/day/skip-deprivation")
+async def skip_deprivation(user: User = Depends(get_current_user)):
+    """Skip the 30-min deprivation phase — advance directly to PRIMING."""
+    today = _today_str()
+    day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    if not day or not day.get("committed"):
+        raise HTTPException(status_code=400, detail="Day not committed")
+    if day["phase"] != "DEPRIVATION":
+        raise HTTPException(status_code=400, detail="Not in deprivation phase")
+    await db.days.update_one(
+        {"user_id": user.user_id, "date": today},
+        {"$set": {"phase": "PRIMING", "phase_started_at": _iso_now()}},
+    )
+    updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
+    return _serialize_day(updated)
+
+
 @api_router.post("/day/complete-task")
 async def complete_task(user: User = Depends(get_current_user)):
     """Mark current task complete; advance to next task's PRIMING phase or COMPLETE the day."""

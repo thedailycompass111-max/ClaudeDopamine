@@ -9,21 +9,34 @@ export default function Dashboard() {
   const [today, setToday] = useState(null);
   const [history, setHistory] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const loadAll = async () => {
+    const [t, h] = await Promise.all([
+      apiClient.get("/day/today"),
+      apiClient.get("/history"),
+    ]);
+    setToday(t.data);
+    setHistory(h.data);
+  };
 
   useEffect(() => {
     (async () => {
-      try {
-        const [t, h] = await Promise.all([
-          apiClient.get("/day/today"),
-          apiClient.get("/history"),
-        ]);
-        setToday(t.data);
-        setHistory(h.data);
-      } finally {
-        setLoading(false);
-      }
+      try { await loadAll(); } finally { setLoading(false); }
     })();
   }, []);
+
+  const onReset = async () => {
+    setResetting(true);
+    try {
+      await apiClient.post("/day/reset");
+      await loadAll();
+      setConfirmReset(false);
+    } finally {
+      setResetting(false);
+    }
+  };
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center label-tag ticker-blink">LOADING OPERATOR STATE</div>;
@@ -135,6 +148,46 @@ export default function Dashboard() {
           >
             STUCK? RUN DIAGNOSTIC TEARDOWN →
           </button>
+        )}
+        {hasCommitted && (
+          <div className="mt-6 border-t-2 border-dashed border-black pt-6">
+            <div className="label-tag text-muted-foreground mb-3">DANGER ZONE</div>
+            {!confirmReset ? (
+              <button
+                onClick={() => setConfirmReset(true)}
+                data-testid="reset-day-btn"
+                className="brutal-border bg-white text-black px-5 py-3 font-display text-sm font-black uppercase hover:bg-signal hover:text-white hover:border-signal transition-colors"
+              >
+                ↻ RESTART TODAY (WIPE PROGRESS)
+              </button>
+            ) : (
+              <div className="brutal-border bg-signal text-white p-5" data-testid="reset-confirm-box">
+                <div className="font-display text-xl font-black uppercase leading-tight mb-2">
+                  THIS WIPES TODAY.
+                </div>
+                <p className="font-mono text-sm mb-4 text-white/90">
+                  All 3 tasks, phase progress, and any completed pomodoros for today will be erased. Your streak history and past days are untouched. Proceed?
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    onClick={onReset}
+                    disabled={resetting}
+                    data-testid="reset-confirm-btn"
+                    className="brutal-border border-white bg-black text-white px-4 py-2 font-display text-sm font-black uppercase hover:bg-white hover:text-signal disabled:opacity-40"
+                  >
+                    {resetting ? "WIPING..." : "YES // WIPE & RESTART"}
+                  </button>
+                  <button
+                    onClick={() => setConfirmReset(false)}
+                    data-testid="reset-cancel-btn"
+                    className="brutal-border border-white px-4 py-2 font-display text-sm font-black uppercase hover:bg-white hover:text-signal"
+                  >
+                    CANCEL
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
