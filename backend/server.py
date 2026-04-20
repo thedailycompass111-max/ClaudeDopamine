@@ -46,6 +46,8 @@ class User(BaseModel):
     name: str
     picture: Optional[str] = None
     challenge_start_date: Optional[str] = None  # YYYY-MM-DD string
+    onboarding_seen_at: Optional[str] = None
+    identity_choice: Optional[str] = None  # "OPERATOR" | "PLANNER"
     created_at: datetime
 
 
@@ -149,6 +151,8 @@ async def create_session(request: Request, response: Response):
             "picture": data.get("picture"),
             "challenge_start_date": _today_str(),
             "created_at": _iso_now(),
+            "onboarding_seen_at": None,
+            "identity_choice": None,
         })
 
     session_token = data["session_token"]
@@ -184,6 +188,21 @@ async def logout(request: Request, response: Response):
     if token:
         await db.user_sessions.delete_one({"session_token": token})
     response.delete_cookie("session_token", path="/")
+    return {"ok": True}
+
+
+class OnboardingRequest(BaseModel):
+    identity_choice: str  # "OPERATOR"
+
+
+@api_router.post("/auth/complete-onboarding")
+async def complete_onboarding(req: OnboardingRequest, user: User = Depends(get_current_user)):
+    if req.identity_choice != "OPERATOR":
+        raise HTTPException(status_code=400, detail="Only Operators proceed")
+    await db.users.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"onboarding_seen_at": _iso_now(), "identity_choice": "OPERATOR"}},
+    )
     return {"ok": True}
 
 
