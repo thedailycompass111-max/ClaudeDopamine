@@ -196,6 +196,17 @@ async def _get_or_create_today(user: User) -> dict:
     today = _today_str()
     day = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
     if day:
+        # Backfill drift counters for pre-existing day docs
+        if "skip_count" not in day or "reset_count" not in day:
+            await db.days.update_one(
+                {"user_id": user.user_id, "date": today},
+                {"$set": {
+                    "skip_count": day.get("skip_count", 0),
+                    "reset_count": day.get("reset_count", 0),
+                }},
+            )
+            day["skip_count"] = day.get("skip_count", 0)
+            day["reset_count"] = day.get("reset_count", 0)
         return day
     new_day = {
         "user_id": user.user_id,
@@ -207,6 +218,8 @@ async def _get_or_create_today(user: User) -> dict:
         "phase_started_at": None,
         "priming_text": None,
         "committed": False,
+        "skip_count": 0,
+        "reset_count": 0,
     }
     await db.days.insert_one(dict(new_day))
     return new_day
@@ -241,6 +254,9 @@ def _serialize_day(day: dict) -> dict:
     out["phase_elapsed"] = elapsed
     out["phase_remaining"] = remaining
     out["phase_complete"] = duration > 0 and elapsed >= duration
+    out["skip_count"] = out.get("skip_count", 0)
+    out["reset_count"] = out.get("reset_count", 0)
+    out["drift_score"] = out["skip_count"] + out["reset_count"]
     return out
 
 
@@ -317,8 +333,13 @@ async def advance_phase(user: User = Depends(get_current_user)):
 
 @api_router.post("/day/reset")
 async def reset_day(user: User = Depends(get_current_user)):
-    """Reset today's day — clears tasks, phase, commit status. Destructive."""
+    """Reset today's day — clears tasks, phase, commit status. Destructive. Preserves drift counters."""
     today = _today_str()
+    existing = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0}) or {}
+    prev_reset = existing.get("reset_count", 0)
+    prev_skip = existing.get("skip_count", 0)
+    # Only count a reset if the day was actually committed (otherwise it's a no-op)
+    new_reset = prev_reset + (1 if existing.get("committed") else 0)
     await db.days.update_one(
         {"user_id": user.user_id, "date": today},
         {"$set": {
@@ -328,6 +349,8 @@ async def reset_day(user: User = Depends(get_current_user)):
             "phase_started_at": None,
             "priming_text": None,
             "committed": False,
+            "skip_count": prev_skip,
+            "reset_count": new_reset,
         }},
         upsert=True,
     )
@@ -346,7 +369,10 @@ async def skip_deprivation(user: User = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="Not in deprivation phase")
     await db.days.update_one(
         {"user_id": user.user_id, "date": today},
-        {"$set": {"phase": "PRIMING", "phase_started_at": _iso_now()}},
+        {
+            "$set": {"phase": "PRIMING", "phase_started_at": _iso_now()},
+            "$inc": {"skip_count": 1},
+        },
     )
     updated = await db.days.find_one({"user_id": user.user_id, "date": today}, {"_id": 0})
     return _serialize_day(updated)
@@ -485,6 +511,11 @@ async def get_history(user: User = Depends(get_current_user)):
         "streak": streak,
         "challenge_start_date": user.challenge_start_date,
         "current_day_number": _compute_day_number(user.challenge_start_date),
+        "drift_totals": {
+            "total_skips": sum(d.get("skip_count", 0) for d in days),
+            "total_resets": sum(d.get("reset_count", 0) for d in days),
+            "clean_days": sum(1 for d in days if d.get("committed") and not d.get("skip_count") and not d.get("reset_count")),
+        },
     }
 
 

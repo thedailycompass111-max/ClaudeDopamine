@@ -116,6 +116,12 @@ export default function Dashboard() {
           <div className="label-tag mt-3">
             {hasCommitted ? `TASK ${Math.min((today?.current_task_index || 0) + 1, today?.tasks?.length || 3)} / ${today?.tasks?.length || 3}` : "NO COMMITMENT YET"}
           </div>
+          {(today?.skip_count > 0 || today?.reset_count > 0) && (
+            <div className="mt-3 flex flex-wrap gap-1" data-testid="today-drift">
+              {today?.skip_count > 0 && <span className="label-tag bg-signal text-white px-2 py-1">SKIP×{today.skip_count}</span>}
+              {today?.reset_count > 0 && <span className="label-tag bg-black text-white px-2 py-1">RESET×{today.reset_count}</span>}
+            </div>
+          )}
         </div>
         <div className="p-8">
           <div className="label-tag text-muted-foreground">TSUNAMI TIMELINE</div>

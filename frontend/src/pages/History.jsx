@@ -71,29 +71,62 @@ export default function History() {
           [ DOWNLOAD A COMPLETE BACKUP OF YOUR STREAKS, TASKS, AND HISTORY. KEEP IT SAFE — IT WORKS REGARDLESS OF SUBSCRIPTION STATUS. ]
         </div>
 
+        {/* Drift totals */}
+        <div className="mt-10 grid grid-cols-3 brutal-border" data-testid="drift-totals">
+          <div className="p-6 border-r-2 border-black">
+            <div className="label-tag text-muted-foreground">CLEAN DAYS</div>
+            <div className="font-display text-4xl md:text-5xl font-black mt-2" data-testid="clean-days">{data?.drift_totals?.clean_days || 0}</div>
+            <div className="label-tag mt-1 text-muted-foreground">NO SKIPS, NO RESETS</div>
+          </div>
+          <div className="p-6 border-r-2 border-black">
+            <div className="label-tag text-muted-foreground">TOTAL SKIPS</div>
+            <div className={`font-display text-4xl md:text-5xl font-black mt-2 ${(data?.drift_totals?.total_skips || 0) > 0 ? "text-signal" : ""}`} data-testid="total-skips">{data?.drift_totals?.total_skips || 0}</div>
+            <div className="label-tag mt-1 text-muted-foreground">DEPRIVATION SKIPPED</div>
+          </div>
+          <div className="p-6">
+            <div className="label-tag text-muted-foreground">TOTAL RESETS</div>
+            <div className={`font-display text-4xl md:text-5xl font-black mt-2 ${(data?.drift_totals?.total_resets || 0) > 0 ? "text-signal" : ""}`} data-testid="total-resets">{data?.drift_totals?.total_resets || 0}</div>
+            <div className="label-tag mt-1 text-muted-foreground">DAYS WIPED</div>
+          </div>
+        </div>
+
         <div className="mt-10 brutal-border">
           <table className="w-full font-mono text-sm">
             <thead className="bg-black text-white">
               <tr>
                 <th className="text-left label-tag p-3">DATE</th>
                 <th className="text-left label-tag p-3">DAY</th>
-                <th className="text-left label-tag p-3">COMPLETED</th>
+                <th className="text-left label-tag p-3">DONE</th>
+                <th className="text-left label-tag p-3">DRIFT</th>
                 <th className="text-left label-tag p-3 hidden md:table-cell">TASKS</th>
               </tr>
             </thead>
             <tbody>
               {days.length === 0 && (
-                <tr><td colSpan={4} className="p-6 text-center text-muted-foreground">No protocol history yet.</td></tr>
+                <tr><td colSpan={5} className="p-6 text-center text-muted-foreground">No protocol history yet.</td></tr>
               )}
               {days.map(d => {
                 const done = d.tasks?.filter(t => t.completed).length || 0;
                 const total = d.tasks?.length || 0;
                 const allDone = total > 0 && done === total;
+                const skips = d.skip_count || 0;
+                const resets = d.reset_count || 0;
+                const drift = skips + resets;
                 return (
                   <tr key={d.date} className="border-t-2 border-black" data-testid={`history-row-${d.date}`}>
                     <td className="p-3 font-bold">{d.date}</td>
                     <td className="p-3">{String(d.day_number).padStart(2,"0")}</td>
                     <td className={`p-3 font-bold ${allDone ? "text-signal" : ""}`}>{done}/{total || 3}</td>
+                    <td className="p-3" data-testid={`drift-${d.date}`}>
+                      {drift === 0 ? (
+                        <span className="label-tag text-muted-foreground">CLEAN</span>
+                      ) : (
+                        <span className="flex flex-wrap gap-1">
+                          {skips > 0 && <span className="label-tag bg-signal text-white px-2 py-1">SKIP×{skips}</span>}
+                          {resets > 0 && <span className="label-tag bg-black text-white px-2 py-1">RESET×{resets}</span>}
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 hidden md:table-cell text-muted-foreground truncate max-w-md">
                       {d.tasks?.map(t => t.text).join(" // ") || "—"}
                     </td>
